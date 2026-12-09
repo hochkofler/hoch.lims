@@ -7,6 +7,18 @@
       factory=".Hochlims_Custom"
       provides="bika.lims.interfaces.ISetupDataImporter"
       for="Products.CMFPlone.interfaces.IPloneSiteRoot"/>
+
+    <adapter
+      name="Calculation_HPLC_Model"
+      factory=".Calculation_HPLC_Model"
+      provides="bika.lims.interfaces.ISetupDataImporter"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"/>
+
+    <adapter
+      name="Sample_Matrix_HPLC_Parameters"
+      factory=".Sample_Matrix_HPLC_Parameters"
+      provides="bika.lims.interfaces.ISetupDataImporter"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"/>
     
     <adapter
       name="Marketing_Authorization"

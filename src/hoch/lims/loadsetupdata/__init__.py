@@ -11,6 +11,7 @@ from hoch.lims.api import get_process_by_title
 from hoch.lims.api import get_process_group_by_title
 from bika.lims import api
 from bika.lims.interfaces import IAnalysisService
+from hoch.lims import injections as inj
 import plone.api as plone_api
 from six import string_types
 
@@ -134,7 +135,12 @@ class Hochlims_Custom(WorksheetImporter):
                     service.setResultType(row.get('ResultType'))
                 else:
                     logger.info("result type '%s' not admited. admited results: '%s'", resutltype, result_type_keys)
-            
+
+            if 'ReceivesInjections' in row:
+                field = inj.get_field(service, inj.RECEIVES_FIELD)
+                if field is not None:
+                    field.set(service, self.to_bool(row.get('ReceivesInjections')))
+
             service.reindexObject()
     
     def edit_analysis_categories(self):
@@ -1052,6 +1058,123 @@ class AnalysisService_Consumables(WorksheetImporter):
             field = service.getField("ConsumablesFields")
             if field:
                 field.set(service, consumables)
+class Calculation_HPLC_Model(WorksheetImporter):
+    """Loads the HPLC calculation model onto Calculations.
+
+    Sheet "Calculation HPLC Model": one row per calculation, columns
+    Calculation_title, standard, amount, result, injections_per_unit,
+    standard_injections_per_prep, standard_from_instrument, standard_factor,
+    standard_tolerance, aggregate (mean/uniformity/dissolution), T, k, Q.
+    Sheet "Calculation HPLC Derived": Calculation_title, name, expression;
+    one derived variable per row (e.g. F_PM = si(usa_PM, ...)).
+    """
+
+    NUMERIC = {
+        "hplc_injections_per_unit": int,
+        "hplc_standard_injections_per_prep": int,
+        "hplc_standard_factor": float,
+        "hplc_standard_tolerance": float,
+        "hplc_T": float, "hplc_k": float, "hplc_Q": float,
+    }
+
+    def _derived(self):
+        name = "Calculation HPLC Derived"
+        derived = {}
+        if name not in self.workbook.sheetnames:
+            return derived
+        for row in self.get_rows(3, worksheet=self.workbook[name]):
+            title = _maybe_unicode(row.get("Calculation_title"))
+            var = _maybe_unicode(row.get("name"))
+            expr = _maybe_unicode(row.get("expression"))
+            if not (title and var and expr):
+                continue
+            derived.setdefault(title, []).append(u"{} = {}".format(var, expr))
+        return derived
+
+    def Import(self):
+        sheetname = "Calculation HPLC Model"
+        if sheetname not in self.workbook.sheetnames:
+            return
+        bsc = getToolByName(self.context, SETUP_CATALOG)
+        derived = self._derived()
+        for row in self.get_rows(3, worksheet=self.workbook[sheetname]):
+            title = _maybe_unicode(row.get("Calculation_title"))
+            if not title or not row.get("standard"):
+                continue
+            calc = self.get_object(bsc, "Calculation", title)
+            if not calc:
+                logger.warning("HPLC model: calculation '%s' not found", title)
+                continue
+            setattr(calc, "hplc_standard", _maybe_unicode(row.get("standard")))
+            setattr(calc, "hplc_amount", _maybe_unicode(row.get("amount", "")))
+            setattr(calc, "hplc_result", _maybe_unicode(row.get("result", "")))
+            setattr(calc, "hplc_aggregate",
+                    _maybe_unicode(row.get("aggregate") or "mean"))
+            setattr(calc, "hplc_standard_from_instrument",
+                    self.to_bool(row.get("standard_from_instrument")))
+            for attr, cast in self.NUMERIC.items():
+                value = row.get(attr[len("hplc_"):])
+                if value in (None, ""):
+                    continue
+                try:
+                    setattr(calc, attr, cast(value))
+                except (TypeError, ValueError):
+                    logger.warning("HPLC model: bad %s for '%s': %r",
+                                   attr, title, value)
+            lines = derived.get(title) or []
+            setattr(calc, "hplc_derived", u"\n".join(lines))
+            calc.reindexObject()
+            logger.info("HPLC model set on calculation '%s'", title)
+
+
+class Sample_Matrix_HPLC_Parameters(WorksheetImporter):
+    """Loads the product HPLC parameters onto SampleMatrix.hplc_parameters.
+
+    Sheet "Sample Matrix HPLC Parameters": samplematrix_title, service_title
+    (empty = every service), name, value, unit. One variable per row.
+    """
+
+    def Import(self):
+        sheetname = "Sample Matrix HPLC Parameters"
+        if sheetname not in self.workbook.sheetnames:
+            return
+        bsc = getToolByName(self.context, SETUP_CATALOG)
+        by_matrix = OrderedDict()
+        for row in self.get_rows(3, worksheet=self.workbook[sheetname]):
+            matrix_title = _maybe_unicode(row.get("samplematrix_title"))
+            name = _maybe_unicode(row.get("name"))
+            value = row.get("value")
+            if not matrix_title or not name or value in (None, ""):
+                continue
+            matrix = self.get_object(bsc, "SampleMatrix", matrix_title)
+            if not matrix:
+                logger.warning("HPLC parameters: matrix '%s' not found",
+                               matrix_title)
+                continue
+            service_uid = None
+            service_title = _maybe_unicode(row.get("service_title"))
+            if service_title:
+                service = self.get_object(bsc, "AnalysisService",
+                                          service_title)
+                if not service:
+                    logger.warning("HPLC parameters: service '%s' not found",
+                                   service_title)
+                    continue
+                service_uid = api.get_uid(service)
+            by_matrix.setdefault(api.get_uid(matrix), [matrix, []])
+            by_matrix[api.get_uid(matrix)][1].append({
+                "service": service_uid,
+                "name": name,
+                "value": api.to_float(value, 0),
+                "unit": _maybe_unicode(row.get("unit", "")),
+            })
+        for matrix, rows in by_matrix.values():
+            setattr(matrix, "hplc_parameters", rows)
+            matrix.reindexObject()
+            logger.info("HPLC parameters set on matrix '%s' (%s rows)",
+                        matrix.Title(), len(rows))
+
+
 class Process(WorksheetImporter):
     """Import Processes"""
 
