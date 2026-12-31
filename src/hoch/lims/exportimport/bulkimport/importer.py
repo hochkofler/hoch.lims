@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections import OrderedDict
 
+import six
 import transaction
 from bika.lims import api
 from hoch.lims import logger
@@ -27,6 +28,16 @@ ACTION_CREATE = "create"
 ACTION_UPDATE = "update"
 ACTION_UNCHANGED = "unchanged"
 ACTION_ERROR = "error"
+
+
+def encode(value):
+    """Encodes the unicode strings of the value as UTF-8
+    """
+    if isinstance(value, list):
+        return map(encode, value)
+    if isinstance(value, six.text_type):
+        return api.to_utf8(value)
+    return value
 
 
 class RowReport(object):
@@ -345,8 +356,9 @@ class SheetImporter(object):
         :raises ValueError: when the value is not valid
         """
         if api.is_at_content(context):
+            # validators expect encoded strings, like the ones from the form
             error = field.validate(
-                value, context, errors={}, REQUEST=api.get_request())
+                encode(value), context, errors={}, REQUEST=api.get_request())
             if error:
                 raise ValueError(t(error))
             return

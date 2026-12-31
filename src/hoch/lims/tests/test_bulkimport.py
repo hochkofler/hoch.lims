@@ -341,6 +341,17 @@ class TestBulkImport(BulkImportTestCase):
         self.assertError(self.apply(self.make("MarketingAuthorization", {
             "registration_number": "NN-1", "shelf_life": 500})), "shelf_life")
 
+    def test_field_validators_with_special_characters(self):
+        # the parentheses make the validator to compare the title with the one
+        # of each instrument
+        instrument = self.get("Instrument", "Nexera")
+        api.create(instrument.aq_parent, "Instrument", title=u"Año")
+        report = self.apply(self.make("Instrument", {
+            "AssetNumber": "0012", "title": u"Tamaño (2) nuevo"}))
+        self.assertActions(report, "update")
+        self.assertEqual(
+            u"Tamaño (2) nuevo", api.safe_unicode(instrument.Title()))
+
     def test_invalid_references_and_options(self):
         self.assertError(self.apply(self.make("AnalysisService", {
             "Keyword": "VAL", "Category": "Nope"})), "'Nope' does not exist")

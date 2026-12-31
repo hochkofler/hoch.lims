@@ -23,6 +23,7 @@ from hoch.lims.exportimport.bulkimport.workbook import XLSX_MIMETYPE
 from plone.app.layout.viewlets import ViewletBase
 from Products.Five.browser.pagetemplatefile import ViewPageTemplateFile
 from senaite.core.browser.form.adapters import EditFormAdapterBase
+from senaite.core.decorators import readonly_transaction
 from senaite.core.permissions import ManageBika
 from zope.component import getAdapters
 from zope.component import queryAdapter
@@ -71,6 +72,7 @@ class BulkImportTemplateView(BrowserView):
     """Download of the spreadsheet for a portal type
     """
 
+    @readonly_transaction
     def __call__(self):
         name = self.request.form.get("portal_type", "")
         import_type = queryAdapter(self.context, IBulkImportType, name=name)
