@@ -157,14 +157,14 @@ def sort_importers(importers):
     The order of the sheets is kept as far as possible, also when there are
     records that refer to each other.
     """
-    # the tables go last, because they belong to records
+    # the types go first, because the tables belong to records
     pending = sorted(importers, key=lambda importer: importer.is_table)
     result = []
     while pending:
         for importer in pending:
-            created = set(other.portal_type for other in pending
-                          if other is not importer and not other.is_table)
-            if not created & importer.get_linked_types():
+            others = set(other.key for other in pending
+                         if other is not importer)
+            if not others & importer.get_required_keys():
                 break
         else:
             importer = pending[0]
@@ -186,22 +186,24 @@ class BaseImporter(object):
         self.resolver = importer.resolver
         self.sheet = sheet
         self.portal_type = source.portal_type
+        # identifies what the sheet creates and updates
+        self.key = self.portal_type
         self.defaults = source.defaults
         self.converters = source.get_converters(self.resolver)
         self.links = LinkResolver(
             source.links, self.converters, self.resolver)
 
-    def get_linked_types(self):
-        """Returns the portal types the sheet refers to
+    def get_required_keys(self):
+        """Returns the keys of the importers that have to be processed before
         """
-        portal_types = set()
+        keys = set()
         for link in self.links.links:
-            portal_types.update(link.portal_types)
+            keys.update(link.get_required_keys())
         for converter in self.converters.values():
             if isinstance(converter, ReferenceConverter):
-                portal_types.update(converter.get_allowed_types())
-        portal_types.discard(self.portal_type)
-        return portal_types
+                keys.update(converter.get_allowed_types())
+        keys.discard(self.key)
+        return keys
 
     def get_values(self, row, report):
         """Links, converts and validates the cells of the row
@@ -447,6 +449,8 @@ class SheetImporter(BaseImporter):
         names = set(self.import_type.unique_fields)
         names.add(self.match_field)
         self.values = dict((name, {}) for name in names)
+        # keep track of the names that change
+        self.resolver.get_names(self.portal_type)
         for obj in self.import_type.get_objects():
             self.remember(obj)
 
@@ -591,10 +595,17 @@ class TableImporter(BaseImporter):
     def __init__(self, importer, table, sheet):
         super(TableImporter, self).__init__(importer, table, sheet)
         self.table = table
+        self.key = (table.portal_type, table.field_name)
         self.table_field = table.get_table_field(self.resolver)
+        self.table_lines = self.resolver.get_table_lines(table)
         self.fields = table.get_fields()
         # changes by UID of the record
         self.changes = OrderedDict()
+
+    def get_required_keys(self):
+        keys = super(TableImporter, self).get_required_keys()
+        keys.add(self.portal_type)
+        return keys
 
     def get_id_columns(self):
         return [RECORD_COLUMN]
@@ -638,7 +649,7 @@ class TableImporter(BaseImporter):
             to_text(row.values[RECORD_COLUMN]), (self.portal_type, ))
         if uid not in self.changes:
             obj = api.get_object_by_uid(uid)
-            lines = self.table_field.get_lines(obj)
+            lines = self.table_lines.get_lines(obj)
             self.changes[uid] = TableChanges(obj, lines)
         return self.changes[uid]
 
@@ -675,6 +686,7 @@ class TableImporter(BaseImporter):
             changes.table.append(line)
             changes.processed.add(index)
         line.update(values)
+        self.table_lines.add(obj, line)
         changes.lines.append((index, report))
 
     def find_line(self, changes, row):

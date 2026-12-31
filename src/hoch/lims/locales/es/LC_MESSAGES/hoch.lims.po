@@ -1456,3 +1456,15 @@ msgstr "Completa otras columnas, no se guarda"
 #. Default: "Code, title or UID of the record"
 msgid "bulkimport_hint_record"
 msgstr "Código, título o UID del registro"
+
+#. Default: "With the tables of the records"
+msgid "bulkimport_with_tables"
+msgstr "Con las tablas de los registros"
+
+#. Default: "There is more than one line to link with the same values (${columns})"
+msgid "bulkimport_error_link_line_ambiguous"
+msgstr "Hay más de una línea para vincular con los mismos valores (${columns})"
+
+#. Default: "'${name}' has no line with the same values (${columns})"
+msgid "bulkimport_error_link_line_not_found"
+msgstr "'${name}' no tiene ninguna línea con los mismos valores (${columns})"

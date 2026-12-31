@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 
+from collections import OrderedDict
+
 import six
 import transaction
 import unittest2 as unittest
 from bika.lims import api
+from hoch.lims.exportimport.bulkimport.importer import sort_importers
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportTable
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.links import Column
+from hoch.lims.exportimport.bulkimport.links import LineLink
 from hoch.lims.exportimport.bulkimport.links import Link
 from hoch.lims.exportimport.bulkimport.links import RecordField
 from hoch.lims.exportimport.bulkimport.links import Value
@@ -15,6 +19,7 @@ from hoch.lims.exportimport.bulkimport.tables import BulkImportTable
 from hoch.lims.exportimport.bulkimport.types import AnalysisServices
 from hoch.lims.exportimport.bulkimport.types import BulkImportType
 from hoch.lims.exportimport.bulkimport.workbook import create_table_template
+from hoch.lims.exportimport.bulkimport.workbook import create_template
 from hoch.lims.exportimport.bulkimport.workbook import read_workbook
 from hoch.lims.tests.test_bulkimport import BulkImportTestCase
 from openpyxl import load_workbook
@@ -78,6 +83,28 @@ class LinkedServices(AnalysisServices):
         Link("Method", ["Method"],
              conditions={"title": Column("ProtocolID")}),
     )
+
+
+class LinkedRanges(SpecRanges):
+    """Table filled from the lines of other records of the same type
+    """
+    links = (
+        Link("keyword", ["AnalysisService"], value="Keyword"),
+        LineLink("copy_from", SpecRanges, title=u"Copy from",
+                 lines={"keyword": Column("keyword")},
+                 conditions={"SampleType": RecordField("SampleType")},
+                 fill={"min": "min", "max": "max",
+                       "rangecomment": lambda line: u"Like {}".format(
+                           line["keyword"])}), )
+
+
+class ServicesFromInterims(AnalysisServices):
+    """Records filled from a line of the table of another type
+    """
+    links = (
+        LineLink("source", Interims,
+                 lines={"keyword": Column("ProtocolID")},
+                 fill={"Unit": "unit", "ScientificName": "report"}), )
 
 
 class BulkImportTablesTestCase(BulkImportTestCase):
@@ -433,7 +460,231 @@ class TestBulkImportLinks(BulkImportTablesTestCase):
             "record": "Profile", "uid": "PH"})), "Accredited")
 
 
+class TestBulkImportLineLinks(BulkImportTablesTestCase):
+
+    def setUp(self):
+        super(TestBulkImportLineLinks, self).setUp()
+        self.register(IBulkImportTable, "Specification ranges", LinkedRanges)
+        self.register(
+            IBulkImportType, "AnalysisService", ServicesFromInterims)
+        self.other = self.create_spec("Other", self.sampletype)
+        transaction.commit()
+
+    def create_spec(self, title, sampletype, *ranges):
+        return api.create(
+            api.get_setup().bika_analysisspecs, "AnalysisSpec",
+            title=title, SampleType=sampletype, ResultsRange=list(ranges))
+
+    def get_line(self, spec, index=0):
+        field = spec.getField("ResultsRange")
+        line = field.getStorage(spec).get("ResultsRange", spec)[index]
+        return tuple(str(line.get(name, "")) for name in (
+            "keyword", "min", "max", "rangecomment"))
+
+    def make_ranges(self, *records):
+        return self.make("Specification ranges", *records)
+
+    def test_line_of_the_given_record(self):
+        # the values are compared, no matter how they are written in the cell
+        report = self.apply(self.make_ranges({
+            "record": "Other", "keyword": u"Valoración",
+            "copy_from": "Spec", "max": 105}))
+        self.assertActions(report, "create")
+        # the values of the sheet have priority
+        self.assertEqual(
+            ("VAL", "90", "105", "Like VAL"), self.get_line(self.other))
+        self.assertNotIn("copy_from", [
+            name for name, old, new in report.rows[0].changes])
+
+    def test_only_line_that_fulfils_the_conditions(self):
+        capsule = api.create(
+            api.get_senaite_setup().sampletypes, "SampleType",
+            title="Capsule", prefix="CAP")
+        capsules = self.create_spec("Capsules", capsule)
+        transaction.commit()
+        report = self.apply(self.make_ranges(
+            {"record": "Other", "keyword": "VAL"},
+            {"record": "Capsules", "keyword": "VAL"},
+            {"record": "Other", "keyword": "PH"}))
+        self.assertActions(report, "create", "create", "create")
+        self.assertEqual(
+            ("VAL", "90", "110", "Like VAL"), self.get_line(self.other))
+        self.assertEqual(("PH", "", "", ""), self.get_line(self.other, 1))
+        # the only line belongs to another sample type
+        self.assertEqual(("VAL", "", "", ""), self.get_line(capsules))
+
+    def test_existing_lines_are_only_filled_explicitly(self):
+        self.other.setResultsRange([
+            {"keyword": "VAL", "min": "1", "max": "2"}])
+        transaction.commit()
+        row = {"record": "Other", "keyword": "VAL", "max": 3}
+        self.assertActions(self.preview(self.make_ranges(row)), "update")
+        report = self.apply(self.make_ranges(dict(row, copy_from="Spec")))
+        self.assertActions(report, "update")
+        self.assertEqual(
+            ("VAL", "90", "3", "Like VAL"), self.get_line(self.other))
+
+    def test_missing_and_ambiguous_lines(self):
+        report = self.apply(self.make_ranges({
+            "record": "Other", "keyword": "PH", "copy_from": "Spec"}))
+        self.assertError(report, "'Spec' has no line")
+        self.create_spec(
+            "Third", self.sampletype, {"keyword": "VAL", "min": "1"})
+        transaction.commit()
+        row = {"record": "Other", "keyword": "VAL"}
+        self.assertError(
+            self.apply(self.make_ranges(row)), "more than one line to link")
+        self.assertActions(self.preview(
+            self.make_ranges(dict(row, copy_from="Third"))), "create")
+
+    def test_lines_of_previous_rows(self):
+        report = self.apply(self.make_ranges(
+            {"record": "Spec", "keyword": "VAL", "min": 95},
+            {"record": "Other", "keyword": "VAL"},
+            {"record": "Spec", "keyword": "PH", "min": 6, "max": 8},
+            {"record": "Other", "keyword": "PH"}))
+        self.assertActions(report, "update", "create", "create", "create")
+        self.assertEqual(
+            ("VAL", "95", "110", "Like VAL"), self.get_line(self.other))
+        self.assertEqual(
+            ("PH", "6", "8", "Like PH"), self.get_line(self.other, 1))
+
+    def test_records_filled_from_a_line(self):
+        # the order of the sheets does not matter
+        report = self.apply(self.make_workbook(
+            ("AnalysisService", [
+                {"title": "New", "Keyword": "NEW", "Category": u"Química",
+                 "ProtocolID": "W3"},
+                {"title": "Year", "Keyword": "YEAR", "Category": u"Química",
+                 "ProtocolID": "W1", "source": u"Cálculo"}]),
+            ("Calculation.interims", [
+                {"record": u"Cálculo", "keyword": "W3", "title": "Volume",
+                 "unit": "ml"}])))
+        self.assertActions(report, "create", "create", "create")
+        self.assertEqual("ml", self.get("AnalysisService", "New").getUnit())
+        self.assertEqual("mg", self.get("AnalysisService", "Year").getUnit())
+
+    def test_values_are_converted_between_tables(self):
+        # Archetypes tables store "on" instead of a boolean
+        class LinkedInterims(Interims):
+            links = (LineLink(
+                "condition", Conditions, lines={"title": Column("title")},
+                fill={"report": "required", "value": "default"}), )
+
+        self.register(
+            IBulkImportTable, "Calculation.interims", LinkedInterims)
+        self.assertActions(self.apply(self.make("Calculation.interims", {
+            "record": u"Cálculo", "keyword": "W3", "title": "Flow"})),
+            "create")
+        interim = self.calculation.getInterimFields()[2]
+        self.assertEqual(
+            (True, "1.0"), (interim["report"], interim["value"]))
+
+    def test_unknown_columns_of_the_table(self):
+        class Wrong(SpecRanges):
+            links = (LineLink("copy_from", SpecRanges,
+                              lines={"nope": Value("VAL")}), )
+
+        self.register(IBulkImportTable, "Specification ranges", Wrong)
+        self.assertError(self.apply(self.make_ranges({
+            "record": "Other", "keyword": "VAL", "copy_from": "Spec"})),
+            "no column 'nope'")
+
+        class WrongFill(SpecRanges):
+            links = (LineLink("copy_from", SpecRanges,
+                              lines={"keyword": Value("VAL")},
+                              fill={"nope": "min"}), )
+
+        self.register(IBulkImportTable, "Specification ranges", WrongFill)
+        self.assertError(self.apply(self.make_ranges({
+            "record": "Other", "keyword": "VAL", "copy_from": "Spec"})),
+            "no column 'nope' to fill")
+
+    def test_order_of_the_sheets(self):
+        class Importer(object):
+            def __init__(self, key, *required):
+                self.key = key
+                self.is_table = isinstance(key, tuple)
+                self.required = set(required)
+
+            def get_required_keys(self):
+                return self.required
+
+        def get_order(*importers):
+            return [item.key for item in sort_importers(importers)]
+
+        table = Importer(("B", "table"), "B")
+        self.assertEqual(
+            ["B", ("B", "table"), "A"],
+            get_order(table, Importer("A", ("B", "table")), Importer("B")))
+        # the records go before their tables, even if they refer to each other
+        self.assertEqual(
+            ["A", "B", ("B", "table")],
+            get_order(table, Importer("A", "B"), Importer("B", "A")))
+
+
+class TestBulkImportWithTables(BulkImportTablesTestCase):
+
+    def setUp(self):
+        super(TestBulkImportWithTables, self).setUp()
+        self.register(IBulkImportType, "AnalysisSpec", Specs)
+
+    def get_records(self):
+        resolver = ReferenceResolver(self.portal)
+        data = create_template(
+            resolver.get_import_type("AnalysisSpec"), resolver,
+            with_data=True, with_tables=True)
+        return OrderedDict(
+            (sheet.name, [dict(row.values) for row in sheet.rows])
+            for sheet in read_workbook(data))
+
+    def test_exported_records_have_no_changes(self):
+        records = self.get_records()
+        self.assertEqual(
+            ["AnalysisSpec", "Specification ranges"], records.keys())
+        report = self.preview(self.make_workbook(*records.items()))
+        self.assertActions(report, "unchanged", "unchanged")
+
+    def test_lines_refer_to_the_former_name(self):
+        records = self.get_records()
+        records["AnalysisSpec"][0]["title"] = "Renamed"
+        records["Specification ranges"][0]["max"] = 105
+        report = self.apply(self.make_workbook(*records.items()))
+        self.assertActions(report, "update", "update")
+        self.assertEqual("Renamed", api.get_title(self.spec))
+        self.assertEqual("105", str(self.get_ranges()[0]["max"]))
+
+    def test_former_names_in_use_are_ambiguous(self):
+        # the lines must not be stored in the record that took over the name
+        api.create(
+            api.get_setup().bika_analysisspecs, "AnalysisSpec",
+            title="Other", SampleType=self.sampletype)
+        transaction.commit()
+        records = self.get_records()
+        records["AnalysisSpec"].sort(
+            key=lambda record: record["title"], reverse=True)
+        for record in records["AnalysisSpec"]:
+            names = {"Spec": "Old", "Other": "Spec"}
+            record["title"] = names[record["title"]]
+        records["Specification ranges"][0]["max"] = 105
+        self.assertError(self.apply(
+            self.make_workbook(*records.items())), "more than one record")
+
+
 class TestBulkImportTableViews(BulkImportTablesTestCase):
+
+    def test_download_with_tables(self):
+        browser = self.getBrowser()
+        browser.open(self.portal_url + "/bulk_import")
+        form = browser.getForm(name="bulkimport_template")
+        form.getControl(name="portal_type").value = ["AnalysisService"]
+        form.getControl(name="with_tables").value = ["1"]
+        form.submit()
+        sheets = read_workbook(browser.contents)
+        self.assertEqual(
+            ["AnalysisService", "Service conditions"],
+            [sheet.name for sheet in sheets])
+        self.assertEqual("Flow", sheets[1].rows[0].values["title"])
 
     def test_select_and_download(self):
         browser = self.getBrowser()
@@ -457,5 +708,7 @@ def test_suite():
     suite = unittest.TestSuite()
     suite.addTest(unittest.makeSuite(TestBulkImportTables))
     suite.addTest(unittest.makeSuite(TestBulkImportLinks))
+    suite.addTest(unittest.makeSuite(TestBulkImportLineLinks))
+    suite.addTest(unittest.makeSuite(TestBulkImportWithTables))
     suite.addTest(unittest.makeSuite(TestBulkImportTableViews))
     return suite

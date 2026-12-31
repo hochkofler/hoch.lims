@@ -63,6 +63,11 @@ Lines are added or updated, depending on the operation selected in the form.
 Lines that are not in the sheet are kept, they are never removed. The key
 columns identify a line, so their value cannot be changed.
 
+The spreadsheet of a type can be downloaded together with a sheet for each of
+its tables. New records and their lines can be imported at once. If the code or
+the title of a record is changed in its sheet, the other sheets can refer to it
+by the new name or by the one it had before.
+
 Only what is particular of the table has to be declared:
 
     class ProfileServices(BulkImportTable):
@@ -115,6 +120,31 @@ that are filled from it:
 
 The sheets are processed in the order of their links, so a workbook can contain
 new records together with others that refer to them.
+
+## Links between lines
+
+`Link` refers to a record, and `LineLink` to a single line in the table of
+another record. It declares the table and the values the line must have:
+
+    links = (
+        LineLink("copy_from", SpecRanges,
+                 lines={"keyword": Column("keyword")},
+                 conditions={"SampleType": RecordField("SampleType")},
+                 fill={"min": "min", "max": "max"}),
+    )
+
+* The column names the record that contains the line. The record needs exactly
+  one line that fulfils `lines`, everything else is an error.
+* `conditions` are the ones of the record, like in the other links.
+* New rows without a value for the column are linked to the only line of all
+  the records that fulfils both `conditions` and `lines`, if there is one.
+* The columns are filled from the columns of the line.
+* Types can also link to a line, not only tables.
+* If the table is in the same workbook, its sheet is processed before. Within
+  the same sheet, only the changes of the previous rows are considered.
+
+The position of a line is never used to refer to it, because it changes when
+lines are added or removed.
 
 ## Support further fields
 

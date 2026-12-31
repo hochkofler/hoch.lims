@@ -7,7 +7,9 @@ from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportTable
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.interfaces import IReferenceResolver
 from hoch.lims.exportimport.bulkimport.utils import get_field_value
+from hoch.lims.exportimport.bulkimport.lines import TableLines
 from senaite.core.i18n import translate as t
+from zope.component import getAdapters
 from zope.component import queryAdapter
 from zope.interface import implementer
 
@@ -24,6 +26,10 @@ class ReferenceResolver(object):
         self.context = context
         self._names = {}
         self._uids = {}
+        # name -> UIDs of the objects that had it before they were modified
+        self._former_names = {}
+        # (portal type, field name) -> `TableLines`
+        self._tables = {}
         # portal type -> field name -> text -> UIDs
         self._indexes = {}
 
@@ -36,6 +42,26 @@ class ReferenceResolver(object):
         """Returns the bulk import table with the name, if any
         """
         return queryAdapter(self.context, IBulkImportTable, name=name)
+
+    def get_tables(self, portal_type):
+        """Returns a list of (name, bulk import table) of the portal type
+        """
+        tables = getAdapters((self.context, ), IBulkImportTable)
+        return sorted((item for item in tables
+                       if item[1].portal_type == portal_type),
+                      key=lambda item: item[0])
+
+    def get_table_lines(self, table):
+        """Returns the lines of the table in all the records
+
+        :param table: bulk import table, or its class
+        """
+        key = (table.portal_type, table.field_name)
+        if key not in self._tables:
+            if isinstance(table, type):
+                table = table(self.context)
+            self._tables[key] = TableLines(table, self)
+        return self._tables[key]
 
     def get_names(self, portal_type):
         """Returns a mapping of name -> set of UIDs for the portal type
@@ -62,28 +88,36 @@ class ReferenceResolver(object):
             names = import_type.get_names(brain_or_object)
         else:
             names = [api.safe_unicode(api.get_title(brain_or_object)).strip()]
-        self.discard(portal_type, brain_or_object)
         uid = api.get_uid(brain_or_object)
         names = [name for name in names if name]
+        for name in self.discard(portal_type, brain_or_object):
+            if name not in names:
+                self._former_names.setdefault(name, set()).add(uid)
         self._uids[uid] = (portal_type, names)
         for name in names:
             self._names[portal_type].setdefault(name, set()).add(uid)
 
     def discard(self, portal_type, brain_or_object):
         """Forgets the names of the object
+
+        :returns: the names it had
         """
         uid = api.get_uid(brain_or_object)
         portal_type, names = self._uids.pop(uid, (portal_type, []))
         for name in names:
             self._names[portal_type].get(name, set()).discard(uid)
+        return names
 
     def update(self, obj):
-        """Refreshes the names of an object that was created or modified
+        """Refreshes an object that was created or modified
         """
         portal_type = api.get_portal_type(obj)
         self._indexes.pop(portal_type, None)
         if portal_type in self._names:
             self.add(portal_type, obj)
+        for key, lines in self._tables.items():
+            if key[0] == portal_type:
+                lines.update(obj)
 
     def get_name(self, uid, portal_types):
         """Returns the shortest way to refer to the object in a cell
@@ -107,6 +141,15 @@ class ReferenceResolver(object):
         for portal_type in portal_types:
             uids.update(self.get_names(portal_type).get(name, ()))
         return uids
+
+    def find_former(self, name, portal_types):
+        """Returns the UIDs of the objects that had the name before
+
+        Other sheets of the workbook might still refer to a record by the name
+        it had when the workbook was downloaded.
+        """
+        return set(uid for uid in self._former_names.get(name, ())
+                   if self._uids[uid][0] in portal_types)
 
     def get_index(self, portal_type, field_name):
         """Returns a mapping of text -> set of UIDs with this field value
@@ -158,6 +201,7 @@ class ReferenceResolver(object):
         :raises ValueError: when there is not exactly one such object
         """
         uids = self.find(name, portal_types)
+        uids.update(self.find_former(name, portal_types))
         if not uids and self._uids.get(name, (None, ))[0] in portal_types:
             uids = set([str(name)])
         if uids and conditions:

@@ -35,6 +35,11 @@
                  class="mr-1" checked="checked"/>
           <span i18n:translate="bulkimport_with_data">With the existing records</span>
         </label>
+        <label class="mr-3" tal:condition="view/has_tables">
+          <input type="checkbox" name="with_tables" value="1"
+                 class="mr-1"/>
+          <span i18n:translate="bulkimport_with_tables">With the tables of the records</span>
+        </label>
         <input type="submit"
                class="btn btn-sm btn-outline-secondary"
                value="Download"

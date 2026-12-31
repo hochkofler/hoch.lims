@@ -58,6 +58,14 @@ class BulkImportView(BrowserView):
             types.append({"name": name, "title": title})
         return sorted(types, key=lambda item: item["title"])
 
+    def has_tables(self):
+        """Returns whether there are tables that belong to a supported type
+        """
+        resolver = ReferenceResolver(self.context)
+        return any(resolver.get_import_type(table.portal_type)
+                   for name, table in getAdapters(
+                       (self.context, ), IBulkImportTable))
+
     def get_type_title(self, portal_type):
         info = get_type_info(self.context, portal_type)
         return api.safe_unicode(self.context.translate(info.Title()))
@@ -85,11 +93,13 @@ class BulkImportTemplateView(BrowserView):
     def __call__(self):
         name = self.request.form.get("portal_type", "")
         with_data = bool(self.request.form.get("with_data"))
+        with_tables = bool(self.request.form.get("with_tables"))
         resolver = ReferenceResolver(self.context)
         import_type = resolver.get_import_type(name)
         table = resolver.get_table(name)
         if import_type is not None:
-            data = create_template(import_type, resolver, with_data)
+            data = create_template(
+                import_type, resolver, with_data, with_tables)
         elif table is not None:
             data = create_table_template(name, table, resolver, with_data)
         else:

@@ -96,11 +96,34 @@ def get_field_title(field):
     return t(title or u"")
 
 
-def create_template(import_type, resolver, with_data=False):
+def create_template(import_type, resolver, with_data=False,
+                    with_tables=False):
     """Creates the workbook to create or update records of a type
 
     :param with_data: whether to add the existing records
+    :param with_tables: whether to add a sheet for each table of the records
     :returns: content of the xlsx file
+    """
+    sheets = [get_type_sheet(import_type, resolver, with_data)]
+    if with_tables:
+        for name, table in resolver.get_tables(import_type.portal_type):
+            sheets.append(get_table_sheet(name, table, resolver, with_data))
+    return create_workbook(sheets)
+
+
+def create_table_template(name, table, resolver, with_data=False):
+    """Creates the workbook to add or update the lines of a table
+
+    :param name: name of the sheet
+    :param with_data: whether to add the existing lines
+    :returns: content of the xlsx file
+    """
+    return create_workbook([
+        get_table_sheet(name, table, resolver, with_data)])
+
+
+def get_type_sheet(import_type, resolver, with_data=False):
+    """Returns the name, header and rows of the sheet of a type
     """
     fields = import_type.get_fields()
     converters = import_type.get_converters(resolver)
@@ -123,15 +146,11 @@ def create_template(import_type, resolver, with_data=False):
             values.append(converter.to_cell(obj, value))
         rows.append(values)
 
-    return create_sheet(import_type.portal_type, header, rows)
+    return import_type.portal_type, header, rows
 
 
-def create_table_template(name, table, resolver, with_data=False):
-    """Creates the workbook to add or update the lines of a table
-
-    :param name: name of the sheet
-    :param with_data: whether to add the existing lines
-    :returns: content of the xlsx file
+def get_table_sheet(name, table, resolver, with_data=False):
+    """Returns the name, header and rows of the sheet of a table
     """
     table_field = table.get_table_field(resolver)
     converters = table.get_converters(resolver)
@@ -159,7 +178,7 @@ def create_table_template(name, table, resolver, with_data=False):
                 converter.to_cell(obj, line.get(column))
                 for column, converter in converters.items()])
 
-    return create_sheet(name, header, rows)
+    return name, header, rows
 
 
 def get_link_header(links, converters):
@@ -177,16 +196,25 @@ def get_required_hint(required):
     return t(_(u"bulkimport_hint_required", default=u"Required"))
 
 
-def create_sheet(name, header, rows):
-    """Creates a workbook with a single sheet
+def create_workbook(sheets):
+    """Creates a workbook with the sheets
 
-    :param header: list of (column name, title, hint)
-    :param rows: list with the values of each row
+    :param sheets: list of (name, header, rows)
     :returns: content of the xlsx file
     """
     workbook = Workbook()
-    worksheet = workbook.active
-    worksheet.title = name
+    workbook.remove(workbook.active)
+    for name, header, rows in sheets:
+        write_sheet(workbook.create_sheet(name), header, rows)
+    return save_workbook(workbook)
+
+
+def write_sheet(worksheet, header, rows):
+    """Writes the header and the rows of a sheet
+
+    :param header: list of (column name, title, hint)
+    :param rows: list with the values of each row
+    """
     worksheet.freeze_panes = worksheet.cell(row=HEADER_ROWS + 1, column=1)
     set_widths(worksheet, len(header))
     for number, values in enumerate(zip(*header), start=1):
@@ -195,7 +223,6 @@ def create_sheet(name, header, rows):
             cell.font = Font(bold=number == 1, italic=number > 1)
     for number, values in enumerate(rows, start=HEADER_ROWS + 1):
         write_row(worksheet, number, values)
-    return save_workbook(workbook)
 
 
 def create_report(report):

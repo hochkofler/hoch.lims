@@ -1,13 +1,16 @@
 # -*- coding: utf-8 -*-
 
 from collections import OrderedDict
+from itertools import islice
 
 from bika.lims import api
+from hoch.lims import messageFactory as _
 from hoch.lims.exportimport.bulkimport.converters import ATReferenceConverter
 from hoch.lims.exportimport.bulkimport.converters import ReferenceConverter
 from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.converters import to_texts
 from hoch.lims.exportimport.bulkimport.utils import get_field_value
+from senaite.core.i18n import translate as t
 
 
 class Column(object):
@@ -53,6 +56,8 @@ class Link(object):
     Once the row is linked, the columns to fill get their value from the
     linked record, unless they have a value in the sheet.
     """
+    # conditions of the line to link, see `LineLink`
+    lines = {}
 
     def __init__(self, column, portal_types, conditions=None, fill=None,
                  value=None, title=None):
@@ -74,6 +79,100 @@ class Link(object):
         self.fill = OrderedDict(fill or {})
         self.value = value
         self.title = title
+
+    def get_required_keys(self):
+        """Returns the keys of the importers of the linked records
+        """
+        return set(self.portal_types)
+
+    def find(self, resolver, name, conditions, lines=()):
+        """Returns the record to link and the source of the values to fill
+
+        :param name: code, title or UID of the record. If empty, the only
+            record that fulfils the conditions is returned
+        :param conditions: list of (field name, texts)
+        :param lines: list of (column name, texts) of the line, if any
+        :returns: tuple of (UID, source), None if there is no such record
+        :raises ValueError: when there is not exactly one such record
+        """
+        if name:
+            uid = resolver.resolve(name, self.portal_types, conditions)
+        else:
+            uid = resolver.resolve_conditions(self.portal_types, conditions)
+        return (uid, api.get_object_by_uid(uid)) if uid else None
+
+    def get_value(self, resolver, uid, source, name):
+        """Returns the value of the source to fill a column with
+        """
+        return get_field_value(source, name)
+
+
+class LineLink(Link):
+    """Link from a column to a line in the table of another record
+
+    The column refers to the record that contains the line. The line itself is
+    found by its values, because it has neither a code nor an UID.
+
+    The columns to fill get their value from the line.
+    """
+
+    def __init__(self, column, table, lines, conditions=None, fill=None,
+                 value=None, title=None):
+        """
+        :param table: subclass of `BulkImportTable` that contains the line
+        :param lines: column name of the table -> `Column`, `RecordField` or
+            `Value` the line must have a value in common with
+        :param conditions: the same for the fields of the record that contains
+            the line
+        :param fill: column name -> column name of the table, or function that
+            returns the value for the line
+        """
+        super(LineLink, self).__init__(
+            column, (table.portal_type, ), conditions=conditions, fill=fill,
+            value=value, title=title)
+        self.table = table
+        self.lines = OrderedDict(lines)
+
+    def get_required_keys(self):
+        keys = super(LineLink, self).get_required_keys()
+        keys.add((self.table.portal_type, self.table.field_name))
+        return keys
+
+    def find(self, resolver, name, conditions, lines=()):
+        """Returns the record to link and its line
+        """
+        uids = None
+        if name:
+            uids = set([
+                resolver.resolve(name, self.portal_types, conditions)])
+        elif conditions:
+            uids = resolver.find_by_conditions(self.portal_types, conditions)
+        found = resolver.get_table_lines(self.table).find(lines, uids)
+        # two are enough to know that there is more than one
+        found = list(islice(found, 2))
+        if len(found) == 1:
+            return found[0]
+        mapping = {
+            "name": name,
+            "columns": u", ".join(api.safe_unicode(item[0])
+                                  for item in lines)}
+        if found:
+            raise ValueError(t(_(
+                u"bulkimport_error_link_line_ambiguous",
+                default=u"There is more than one line to link with the same "
+                        u"values (${columns})",
+                mapping=mapping)))
+        if name:
+            raise ValueError(t(_(
+                u"bulkimport_error_link_line_not_found",
+                default=u"'${name}' has no line with the same values "
+                        u"(${columns})",
+                mapping=mapping)))
+        return None
+
+    def get_value(self, resolver, uid, source, name):
+        return resolver.get_table_lines(self.table).get_cell(
+            uid, source, name)
 
 
 class LinkConverter(ATReferenceConverter):
@@ -196,63 +295,69 @@ class LinkResolver(object):
         errors = []
         for link in self.links:
             try:
-                uid = self.get_uid(link, row)
-                if uid:
-                    self.set_link(link, row, uid)
+                found = self.find(link, row)
+                if found:
+                    self.set_link(link, row, *found)
             except ValueError as exc:
                 errors.append((link.column, exc))
         for name in self.get_extra_columns():
             row.cells.pop(name, None)
         return errors
 
-    def get_uid(self, link, row):
-        """Returns the UID of the record to link, None to not change it
+    def find(self, link, row):
+        """Returns the record to link and the source of the values to fill
 
+        :returns: tuple of (UID, source), None to not change the link
         :raises ValueError: when there is not exactly one such record
         """
         name = to_text(row.cells.get(link.column))
-        conditions = self.get_conditions(link, row)
+        if name and name == to_text(row.get_cell(link.column)):
+            return None
+        if not name and not row.is_new:
+            return None
+        conditions = self.get_conditions(link.conditions, row)
+        lines = self.get_conditions(link.lines, row)
         if name:
-            if name == to_text(row.get_cell(link.column)):
-                return None
             # conditions that depend on an empty value cannot be checked
-            known = [item for item in conditions if item[1]]
-            return self.resolver.resolve(name, link.portal_types, known)
-        if not row.is_new or not conditions:
+            conditions = [item for item in conditions if item[1]]
+            lines = [item for item in lines if item[1]]
+        elif not conditions + lines:
             return None
-        if not all(texts for field_name, texts in conditions):
+        elif not all(texts for key, texts in conditions + lines):
             return None
-        return self.resolver.resolve_conditions(link.portal_types, conditions)
+        return link.find(self.resolver, name, conditions, lines)
 
     def normalize(self, row, name):
         """Returns the cell of the row as it would be exported
         """
         if name in self.columns:
-            row.cells[name] = self.get_uid(self.columns[name], row)
+            found = self.find(self.columns[name], row)
+            row.cells[name] = found[0] if found else None
         return to_text(self.converters[name].to_cell(
             row.context, row.get_value(name)))
 
-    def get_conditions(self, link, row):
-        """Returns a list of (field name, texts it must have in common)
+    def get_conditions(self, conditions, row):
+        """Returns a list of (name, texts it must have in common)
         """
         return [(name, to_texts(source.get_value(row)))
-                for name, source in link.conditions.items()]
+                for name, source in conditions.items()]
 
-    def set_link(self, link, row, uid):
+    def set_link(self, link, row, uid, linked):
         """Sets the UID to the row and fills the dependent columns
         """
         row.cells[link.column] = uid
         stored = to_texts(row.get_stored(link.column))
         if stored and stored == to_texts(row.get_value(link.column)):
             return
-        linked = api.get_object_by_uid(uid)
         for name, source in link.fill.items():
+            if name not in self.converters and name not in self.columns:
+                raise KeyError("There is no column '{}' to fill".format(name))
             if name in row.cells:
                 continue
             if callable(source):
                 value = source(linked)
             else:
-                value = get_field_value(linked, source)
+                value = link.get_value(self.resolver, uid, linked, source)
             if isinstance(value, (list, tuple)):
                 value = u"\n".join(map(to_text, value))
             if to_text(value):
