@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import re
+import unicodedata
 from datetime import date
 from datetime import datetime
 from datetime import timedelta
@@ -10,14 +11,16 @@ from decimal import InvalidOperation
 import six
 from bika.lims import api
 from bika.lims.browser.fields import DurationField as ATDurationField
+from bika.lims.browser.widgets import DecimalWidget
 from bika.lims.interfaces.field import IUIDReferenceField as IATReferenceField
 from DateTime import DateTime
 from hoch.lims import messageFactory as _
 from hoch.lims.exportimport.bulkimport.interfaces import IFieldConverter
 from hoch.lims.exportimport.bulkimport.interfaces import IReferenceResolver
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from Products.Archetypes.interfaces import field as atfield
+from Products.Archetypes.Widget import StringWidget
 from senaite.core.api import dtime
-from senaite.core.i18n import translate as t
 from senaite.core.schema.interfaces import IDatetimeField
 from senaite.core.schema.interfaces import IDurationField
 from senaite.core.schema.interfaces import IUIDReferenceField
@@ -27,6 +30,11 @@ from zope.schema import interfaces as dxfield
 
 TRUE_VALUES = ("true", "yes", "1")
 FALSE_VALUES = ("false", "no", "0")
+
+# Characters that cannot be stored in a spreadsheet, because they are not
+# allowed in XML. All the others are kept
+ILLEGAL_CHARACTERS = re.compile(
+    u"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 DATE_FORMATS = ("%Y-%m-%d", "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S")
 
@@ -51,8 +59,26 @@ def to_text(value):
             value = value.rstrip("0").rstrip(".")
     if not isinstance(value, six.string_types):
         value = six.text_type(value)
-    value = api.safe_unicode(value)
+    value = ILLEGAL_CHARACTERS.sub(u"", api.safe_unicode(value))
     return value.replace(u"\r\n", u"\n").strip()
+
+
+def to_key(value):
+    """Returns the text to compare a value with others
+
+    The same character can be written in several ways, e.g. an accented letter
+    is a single character or a letter followed by the accent, depending on the
+    system that was used. They look the same, so they have to be equal.
+    """
+    return unicodedata.normalize("NFC", to_text(value))
+
+
+def to_texts(value):
+    """Returns the set of texts to compare a value, that might be a list
+    """
+    if not isinstance(value, (list, tuple, set)):
+        value = [value]
+    return set(filter(None, map(to_key, value)))
 
 
 def to_lines(cell):
@@ -65,8 +91,9 @@ def to_decimal(cell):
     """Converts the value of a cell to a decimal number
     """
     try:
-        value = Decimal(to_text(cell))
-    except InvalidOperation:
+        # digits of other scripts are not supported by the validators
+        value = Decimal(to_text(cell).encode("ascii"))
+    except (InvalidOperation, UnicodeError):
         value = None
     if value is None or not value.is_finite():
         raise ValueError(t(_(
@@ -155,18 +182,18 @@ def find_option(options, cell):
 
     :param options: list of (value, title)
     """
-    text = to_text(cell)
+    text = to_key(cell)
     for value, title in options:
-        if to_text(value) == text:
+        if to_key(value) == text:
             return value
     matches = [value for value, title in options
-               if to_text(title).lower() == text.lower()]
+               if to_key(title).lower() == text.lower()]
     if len(matches) == 1:
         return matches[0]
     raise ValueError(t(_(
         u"bulkimport_error_option",
         default=u"'${value}' is not one of the available options",
-        mapping={"value": text})))
+        mapping={"value": to_text(cell)})))
 
 
 @implementer(IFieldConverter)
@@ -303,7 +330,8 @@ class ATTextConverter(FieldConverter):
 
 @adapter(atfield.IStringField, IReferenceResolver)
 class ATStringConverter(FieldConverter):
-    """Archetypes string fields may be limited to one or several options
+    """Archetypes string fields may be limited to one or several options, or
+    to numbers like the limits of a service
     """
 
     def is_multi_valued(self):
@@ -323,9 +351,24 @@ class ATStringConverter(FieldConverter):
         if self.field.vocabulary:
             options = self.field.Vocabulary(context).items()
             lines = [find_option(options, line) for line in lines]
+        if isinstance(self.field.widget, DecimalWidget):
+            # the widget does not allow anything else to be typed. The text is
+            # kept as it is, because the number of decimals matters
+            for line in lines:
+                to_decimal(line)
+        elif isinstance(self.field.widget, StringWidget):
+            # the same for the line breaks
+            for line in lines:
+                self.check_single_line(line)
         if self.is_multi_valued():
             return lines
         return lines[0]
+
+    def check_single_line(self, text):
+        if u"\n" in text or u"\r" in text:
+            raise ValueError(t(_(
+                u"bulkimport_error_single_line",
+                default=u"The value cannot contain line breaks")))
 
 
 @adapter(atfield.ILinesField, IReferenceResolver)

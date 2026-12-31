@@ -18,3 +18,6 @@ MATCHES = (MATCH_CODE, MATCH_TITLE)
 
 # Name of the optional column that identifies a record by its UID
 UID_COLUMN = "uid"
+
+# Name of the column of the sheets with tables that refers to the record
+RECORD_COLUMN = "record"

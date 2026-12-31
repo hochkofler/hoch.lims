@@ -5,6 +5,8 @@ from collections import OrderedDict
 from bika.lims import api
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.interfaces import IFieldConverter
+from hoch.lims.exportimport.bulkimport.links import get_converters
+from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from plone.autoform.interfaces import OMITTED_KEY
 from plone.supermodel.utils import mergedTaggedValueList
 from Products.CMFCore.utils import getToolByName
@@ -29,6 +31,12 @@ class BulkImportType(object):
 
     # fields that must not be offered as columns
     skip_fields = ()
+
+    # list of `Link`: conditions and linked values of the reference fields
+    links = ()
+
+    # cells of the new records without a value in the sheet, by column name
+    defaults = {}
 
     def __init__(self, context):
         self.context = context
@@ -68,8 +76,7 @@ class BulkImportType(object):
                 if api.get_portal_type(obj) == self.portal_type]
 
     def get_type_info(self):
-        return getToolByName(self.context, "portal_types").getTypeInfo(
-            self.portal_type)
+        return get_type_info(self.context, self.portal_type)
 
     def is_dexterity(self):
         return not self.get_type_info().product
@@ -88,10 +95,7 @@ class BulkImportType(object):
         container = self.get_container()
         if self.is_dexterity():
             return container
-        fti = self.get_type_info()
-        archetype_tool = getToolByName(self.context, "archetype_tool")
-        info = archetype_tool.lookupType(fti.product, fti.content_meta_type)
-        return info["klass"]("blank").__of__(container)
+        return create_blank(container, self.portal_type)
 
     def get_fields(self):
         """Returns the fields the user can edit in the form of the record
@@ -115,12 +119,26 @@ class BulkImportType(object):
     def get_converters(self, resolver):
         """Returns the converters of the supported fields by field name
         """
-        converters = OrderedDict()
-        for name, field in self.get_fields().items():
-            converter = queryMultiAdapter((field, resolver), IFieldConverter)
-            if converter is not None:
-                converters[name] = converter
-        return converters
+        fields = self.get_fields()
+        return get_converters(
+            fields, self.links, resolver,
+            lambda name: queryMultiAdapter(
+                (fields[name], resolver), IFieldConverter))
+
+
+def get_type_info(context, portal_type):
+    """Returns the factory type information of the portal type
+    """
+    return getToolByName(context, "portal_types").getTypeInfo(portal_type)
+
+
+def create_blank(container, portal_type):
+    """Returns an instance of an Archetypes type that is not stored
+    """
+    fti = get_type_info(container, portal_type)
+    archetype_tool = getToolByName(container, "archetype_tool")
+    info = archetype_tool.lookupType(fti.product, fti.content_meta_type)
+    return info["klass"]("blank").__of__(container)
 
 
 def is_editable_at_field(instance, field):
@@ -143,16 +161,6 @@ def is_editable_dx_field(field):
     return not any(
         name == field.getName() and value != "false"
         for iface, name, value in omitted)
-
-
-def get_raw_value(obj, field):
-    """Returns the stored value, with UIDs instead of objects for references
-    """
-    if hasattr(field, "get_raw"):
-        return field.get_raw(obj)
-    if hasattr(field, "relationship") and hasattr(field, "getRaw"):
-        return field.getRaw(obj)
-    return field.get(obj)
 
 
 class AnalysisServices(BulkImportType):

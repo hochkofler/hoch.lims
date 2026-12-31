@@ -1431,3 +1431,63 @@ msgstr ""
 #. Default: "With the existing records"
 msgid "bulkimport_with_data"
 msgstr ""
+
+#. Default: "The table has more than one line with this value"
+msgid "bulkimport_error_line_ambiguous"
+msgstr ""
+
+#. Default: "Some lines of the table are not accepted"
+msgid "bulkimport_error_lines_not_stored"
+msgstr ""
+
+#. Default: "There is more than one record to link, please give one"
+msgid "bulkimport_error_link_ambiguous"
+msgstr ""
+
+#. Default: "'${name}' cannot be linked, because it does not fulfil the conditions (${fields})"
+msgid "bulkimport_error_link_conditions"
+msgstr ""
+
+#. Default: "Identifies the line, do not change"
+msgid "bulkimport_hint_key"
+msgstr ""
+
+#. Default: "Fills other columns, is not stored"
+msgid "bulkimport_hint_link"
+msgstr ""
+
+#. Default: "Code, title or UID of the record"
+msgid "bulkimport_hint_record"
+msgstr ""
+
+#. Default: "With the tables of the records"
+msgid "bulkimport_with_tables"
+msgstr ""
+
+#. Default: "There is more than one line to link with the same values (${columns})"
+msgid "bulkimport_error_link_line_ambiguous"
+msgstr ""
+
+#. Default: "'${name}' has no line with the same values (${columns})"
+msgid "bulkimport_error_link_line_not_found"
+msgstr ""
+
+#. Default: "The formula has no value, open the file in a spreadsheet application and save it"
+msgid "bulkimport_error_formula"
+msgstr ""
+
+#. Default: "The table has another line for the service '${keyword}'"
+msgid "bulkimport_error_service_duplicated"
+msgstr ""
+
+#. Default: "The value to find the line is missing (${column})"
+msgid "bulkimport_error_link_line_missing"
+msgstr ""
+
+#. Default: "The value cannot contain line breaks"
+msgid "bulkimport_error_single_line"
+msgstr ""
+
+#. Default: "The value is not valid or contains characters that are not supported"
+msgid "bulkimport_error_characters"
+msgstr ""

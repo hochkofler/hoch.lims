@@ -14,10 +14,14 @@ from hoch.lims.exportimport.bulkimport import MODE_UPDATE
 from hoch.lims.exportimport.bulkimport import MODE_UPSERT
 from hoch.lims.exportimport.bulkimport import MODES
 from hoch.lims.exportimport.bulkimport.importer import BulkImporter
+from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportTable
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.references import ReferenceResolver
+from hoch.lims.exportimport.bulkimport.types import get_type_info
 from hoch.lims.exportimport.bulkimport.workbook import create_report
+from hoch.lims.exportimport.bulkimport.workbook import create_table_template
 from hoch.lims.exportimport.bulkimport.workbook import create_template
+from hoch.lims.exportimport.bulkimport.workbook import get_field_title
 from hoch.lims.exportimport.bulkimport.workbook import read_workbook
 from hoch.lims.exportimport.bulkimport.workbook import XLSX_MIMETYPE
 from plone.app.layout.viewlets import ViewletBase
@@ -25,8 +29,8 @@ from Products.Five.browser.pagetemplatefile import ViewPageTemplateFile
 from senaite.core.browser.form.adapters import EditFormAdapterBase
 from senaite.core.decorators import readonly_transaction
 from senaite.core.permissions import ManageBika
+from six.moves.urllib.parse import quote
 from zope.component import getAdapters
-from zope.component import queryAdapter
 
 # Maximum number of rows displayed on the page. The report that can be
 # downloaded contains all of them.
@@ -43,15 +47,29 @@ class BulkImportView(BrowserView):
         return self.template()
 
     def get_types(self):
-        """Returns the supported portal types, sorted by title
+        """Returns the supported portal types and tables, sorted by title
         """
-        portal_types = api.get_tool("portal_types")
         types = []
         for name, adapter in getAdapters((self.context, ), IBulkImportType):
-            title = self.context.translate(
-                portal_types.getTypeInfo(name).Title())
+            types.append({"name": name, "title": self.get_type_title(name)})
+        for name, table in getAdapters((self.context, ), IBulkImportTable):
+            title = u"{}: {}".format(
+                self.get_type_title(table.portal_type),
+                get_field_title(table.get_field()))
             types.append({"name": name, "title": title})
         return sorted(types, key=lambda item: item["title"])
+
+    def has_tables(self):
+        """Returns whether there are tables that belong to a supported type
+        """
+        resolver = ReferenceResolver(self.context)
+        return any(resolver.get_import_type(table.portal_type)
+                   for name, table in getAdapters(
+                       (self.context, ), IBulkImportTable))
+
+    def get_type_title(self, portal_type):
+        info = get_type_info(self.context, portal_type)
+        return api.safe_unicode(self.context.translate(info.Title()))
 
     def get_modes(self):
         return [
@@ -69,24 +87,31 @@ class BulkImportView(BrowserView):
 
 
 class BulkImportTemplateView(BrowserView):
-    """Download of the spreadsheet for a portal type
+    """Download of the spreadsheet for a portal type or a table
     """
 
     @readonly_transaction
     def __call__(self):
-        name = self.request.form.get("portal_type", "")
-        import_type = queryAdapter(self.context, IBulkImportType, name=name)
-        if import_type is None:
+        name = api.safe_unicode(self.request.form.get("portal_type", ""))
+        with_data = bool(self.request.form.get("with_data"))
+        with_tables = bool(self.request.form.get("with_tables"))
+        resolver = ReferenceResolver(self.context)
+        import_type = resolver.get_import_type(name)
+        table = resolver.get_table(name)
+        if import_type is not None:
+            data = create_template(
+                import_type, resolver, with_data, with_tables)
+        elif table is not None:
+            data = create_table_template(name, table, resolver, with_data)
+        else:
             self.request.response.setStatus(404)
             return ""
-        with_data = bool(self.request.form.get("with_data"))
-        data = create_template(
-            import_type, ReferenceResolver(self.context), with_data)
         response = self.request.response
         response.setHeader("Content-Type", XLSX_MIMETYPE)
         response.setHeader(
             "Content-Disposition",
-            "attachment; filename={}.xlsx".format(import_type.portal_type))
+            "attachment; filename*=UTF-8''{}.xlsx".format(
+                quote(api.to_utf8(name))))
         return data
 
 
