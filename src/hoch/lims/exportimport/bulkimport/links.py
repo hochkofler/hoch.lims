@@ -245,17 +245,20 @@ class RowData(object):
     The same for a record and for a line of a table.
     """
 
-    def __init__(self, context, cells, converters, current=None):
+    def __init__(self, context, cells, converters, current=None,
+                 defaults=None):
         """
         :param context: record the row belongs to
         :param cells: value of the cells by column name
         :param current: function that returns the stored value of a column,
             None if the row is new
+        :param defaults: value of the cells that are neither given nor filled
         """
         self.context = context
         self.cells = OrderedDict(cells)
         self.converters = converters
         self.current = current
+        self.defaults = defaults or {}
 
     @property
     def is_new(self):
@@ -276,9 +279,9 @@ class RowData(object):
     def get_value(self, name):
         """Returns the value the column will have
         """
-        if name in self.cells and name in self.converters:
-            return self.converters[name].to_value(
-                self.context, self.cells[name])
+        cell = self.cells.get(name, self.defaults.get(name))
+        if cell is not None and name in self.converters:
+            return self.converters[name].to_value(self.context, cell)
         return self.get_stored(name)
 
 
@@ -333,12 +336,35 @@ class LinkResolver(object):
         if name:
             # conditions that depend on an empty value cannot be checked
             conditions = [item for item in conditions if item[1]]
-            lines = [item for item in lines if item[1]]
+            for column, texts in lines:
+                if not texts:
+                    raise ValueError(t(_(
+                        u"bulkimport_error_link_line_missing",
+                        default=u"The value to find the line is missing "
+                                u"(${column})",
+                        mapping={"column": column})))
         elif not conditions + lines:
             return None
         elif not all(texts for key, texts in conditions + lines):
             return None
         return link.find(self.resolver, name, conditions, lines)
+
+    def get_linked(self, name, stored):
+        """Returns the UIDs of the records a stored value refers to
+
+        The code of the record might have changed since it was stored.
+        """
+        link = self.columns.get(name)
+        if link is None or not link.value or not to_text(stored):
+            return set()
+        return self.resolver.find(stored, link.portal_types) or \
+            self.resolver.find_former(stored, link.portal_types)
+
+    def is_same(self, name, *stored):
+        """Returns whether the stored values refer to the same record
+        """
+        uids = [self.get_linked(name, value) for value in stored]
+        return len(uids[0]) == 1 and all(item == uids[0] for item in uids)
 
     def normalize(self, row, name):
         """Returns the cell of the row as it would be exported
@@ -359,8 +385,10 @@ class LinkResolver(object):
         """Sets the UID to the row and fills the dependent columns
         """
         row.cells[link.column] = uid
-        stored = to_texts(row.get_stored(link.column))
-        if stored and stored == to_texts(row.get_value(link.column)):
+        stored = row.get_stored(link.column)
+        if to_texts(stored) and (
+                to_texts(stored) == to_texts(row.get_value(link.column)) or
+                uid in self.get_linked(link.column, stored)):
             return
         for name, source in link.fill.items():
             if name not in self.converters and name not in self.columns:

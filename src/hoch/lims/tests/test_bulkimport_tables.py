@@ -66,6 +66,23 @@ class SpecRanges(BulkImportTable):
                   fill={"rangecomment": "description"}), )
 
 
+class Calculations(BulkImportType):
+    """Dexterity type with validators for its edit form
+    """
+    portal_type = "Calculation"
+
+    def get_container(self):
+        return api.get_senaite_setup().calculations
+
+
+class Imports(BulkImportTable):
+    """Another table of the same type
+    """
+    portal_type = "Calculation"
+    field_name = "imports"
+    key_columns = ("module", "function")
+
+
 class ResultOptions(BulkImportTable):
     """Archetypes table that other fields of the record depend on
     """
@@ -128,7 +145,7 @@ class BulkImportTablesTestCase(BulkImportTestCase):
         setup = api.get_senaite_setup()
         self.ph = self.get("AnalysisService", "pH")
         self.calculation = api.create(
-            setup.calculations, "Calculation", title=u"Cálculo",
+            setup.calculations, "Calculation", title=u"Cálculo", formula=u"1",
             interim_fields=[
                 self.interim(keyword=u"W1", title=u"Año", unit=u"mg",
                              report=True),
@@ -244,6 +261,52 @@ class TestBulkImportTables(BulkImportTablesTestCase):
         self.assertError(self.apply(self.make("Calculation.interims", {
             "record": u"Cálculo", "keyword": "W2", "unit": "mg"})),
             "result_type: ")
+
+    def test_validators_of_the_edit_form(self):
+        self.register(IBulkImportType, "Calculation", Calculations)
+        self.register(IBulkImportTable, "Imports", Imports)
+        interim = {"record": u"Cálculo", "keyword": "W3", "title": "New"}
+        for values, text in (
+                ({"title": "Blank"}, "duplicates found"),
+                ({"keyword": "PH"}, "duplicate found for a Analysis Service"),
+                ({"keyword": u"Ñ *"}, "invalid characters"),
+                ({"choices": "nonsense"}, "choices")):
+            report = self.apply(self.make(
+                "Calculation.interims", dict(interim, **values)))
+            self.assertError(report, "interim_fields: ")
+            self.assertError(report, text)
+        self.assertError(self.apply(self.make("Imports", {
+            "record": u"Cálculo", "module": "os", "function": "system"})),
+            "imports: ")
+        self.assertActions(self.apply(self.make("Imports", {
+            "record": u"Cálculo", "module": "math", "function": "trunc"})),
+            "create")
+        for record in ({"title": u"Cálculo"}, {"title": u"Más"}):
+            self.assertError(self.apply(self.make("Calculation", dict(
+                record, formula="[NOPE] * 2"))), "NOPE")
+        self.assertActions(self.apply(self.make("Calculation", {
+            "title": u"Cálculo", "formula": "[W1] * 2"})), "update")
+        # the formula needs a line of the other sheet
+        formula = {
+            "title": u"Más", "formula": "[W9] * 2", "test_result": "0"}
+        line = dict(interim, record=u"Más", keyword="W9", title="W9")
+        self.assertActions(self.apply(self.make_workbook(
+            ("Calculation", [formula]), ("Calculation.interims", [line]))),
+            "create", "create")
+        transaction.commit()
+        report = self.apply(self.make_workbook(
+            ("Calculation", [dict(formula, formula="[W8]")]),
+            ("Calculation.interims", [dict(line, unit="mg")])))
+        self.assertError(report, "W8")
+
+    def test_former_errors_of_the_edit_form(self):
+        self.register(IBulkImportType, "Calculation", Calculations)
+        self.calculation.setFormula(u"[NOPE]")
+        transaction.commit()
+        self.assertActions(self.apply(self.make("Calculation", {
+            "title": u"Cálculo", "description": u"Ñ"})), "update")
+        self.assertError(self.apply(self.make("Calculation.interims", {
+            "record": u"Cálculo", "keyword": "W1", "unit": "g"})), "NOPE")
 
     def test_archetypes_lines(self):
         report = self.apply(self.make(
@@ -395,6 +458,34 @@ class TestBulkImportTables(BulkImportTablesTestCase):
             "Specification ranges",
             {"record": "Spec", "keyword": u"TAMAÑO", "min": 6})), "unchanged")
 
+    def test_lines_of_a_record_whose_code_changes(self):
+        for keyword in ("ASSAY", "VAL"):
+            report = self.apply(self.make_workbook(
+                ("AnalysisService", [
+                    {"uid": self.service.UID(), "Keyword": "ASSAY"}]),
+                ("Specification ranges", [
+                    {"record": "Spec", "keyword": keyword, "max": 105}])))
+            self.assertActions(report, "update", "update")
+            line, = self.get_ranges()
+            self.assertEqual(
+                (keyword, "90", "105", self.service.UID()), tuple(
+                    str(line[name]) for name in (
+                        "keyword", "min", "max", "uid")))
+            # the link did not change, so nothing is filled
+            self.assertNotIn("rangecomment", line)
+            transaction.abort()
+
+    def test_lines_with_a_former_code(self):
+        # the code was changed before
+        self.service.getField("Keyword").set(self.service, "ASSAY")
+        self.service.reindexObject()
+        transaction.commit()
+        self.assertError(self.apply(self.make("Specification ranges", {
+            "record": "Spec", "keyword": "ASSAY", "max": 105})),
+            "another line for the service 'ASSAY'")
+        self.assertActions(self.apply(self.make("Specification ranges", {
+            "record": "Spec", "keyword": "VAL", "max": 105})), "update")
+
     def test_ranges_without_a_link(self):
         class Ranges(SpecRanges):
             links = ()
@@ -539,6 +630,26 @@ class TestBulkImportLinks(BulkImportTablesTestCase):
         self.assertEqual(
             30, self.get("SampleType", "C").getRetentionPeriod()["days"])
 
+    def test_conditions_with_default_values(self):
+        class Services(LinkedServices):
+            defaults = {"ProtocolID": "P-1", "Unit": "g"}
+            links = LinkedServices.links
+
+        self.register(IBulkImportType, "AnalysisService", Services)
+        row = {"title": "New", "Keyword": "NEW", "Category": u"Química"}
+        for values in ({"ProtocolID": "P-1"}, {}):
+            self.assertError(self.apply(self.make("AnalysisService", dict(
+                row, Method="HPLC", **values))), "not fulfil the conditions")
+        # the linked values have priority over the default ones
+        self.service.setAccredited(True)
+        self.service.setUnit("mg")
+        transaction.commit()
+        self.assertActions(self.apply(self.make(
+            "AnalysisService", dict(row, template="VAL"))), "create")
+        service = self.get("AnalysisService", "New")
+        self.assertEqual(
+            ("mg", "P-1"), (service.getUnit(), service.getProtocolID()))
+
     def test_unknown_columns_of_the_conditions(self):
         class Services(AnalysisServices):
             links = (Link("like", ["AnalysisService"], fill={"Unit": "Unit"},
@@ -655,6 +766,17 @@ class TestBulkImportLineLinks(BulkImportTablesTestCase):
             ("VAL", "90", "105", "Like VAL"), self.get_line(self.other))
         self.assertNotIn("copy_from", [
             name for name, old, new in report.rows[0].changes])
+
+    def test_missing_values_to_find_the_line(self):
+        self.register(
+            IBulkImportType, "AnalysisService", ServicesFromInterims)
+        self.calculation.setInterimFields([
+            self.interim(keyword=u"W1", title=u"Año", unit=u"mg")])
+        transaction.commit()
+        # the only line of the record is not the one of the row
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "source": u"Cálculo"})),
+            "source: The value to find the line is missing (keyword)")
 
     def test_functions_receive_decoded_lines(self):
         class Ranges(LinkedRanges):

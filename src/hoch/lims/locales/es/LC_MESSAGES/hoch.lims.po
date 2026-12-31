@@ -1473,6 +1473,14 @@ msgstr "'${name}' no tiene ninguna línea con los mismos valores (${columns})"
 msgid "bulkimport_error_formula"
 msgstr "La fórmula no tiene un valor, abra el archivo en una aplicación de hojas de cálculo y guárdelo"
 
+#. Default: "The table has another line for the service '${keyword}'"
+msgid "bulkimport_error_service_duplicated"
+msgstr "La tabla tiene otra línea para el servicio '${keyword}'"
+
+#. Default: "The value to find the line is missing (${column})"
+msgid "bulkimport_error_link_line_missing"
+msgstr "Falta el valor para encontrar la línea (${column})"
+
 #. Default: "The value cannot contain line breaks"
 msgid "bulkimport_error_single_line"
 msgstr "El valor no puede contener saltos de línea"

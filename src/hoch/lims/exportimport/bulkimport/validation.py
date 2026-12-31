@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 
 from collections import namedtuple
+from functools import partial
 
 from bika.lims import api
 from hoch.lims import logger
 from hoch.lims.exportimport.bulkimport.types import is_editable_at_field
+from hoch.lims.exportimport.bulkimport.utils import decode
 from hoch.lims.exportimport.bulkimport.utils import encode
 from hoch.lims.exportimport.bulkimport.utils import FormData
 from hoch.lims.exportimport.bulkimport.utils import get_message
@@ -13,7 +15,14 @@ from hoch.lims.exportimport.bulkimport.utils import get_validation_message
 from hoch.lims.exportimport.bulkimport.utils import submitted_form
 from hoch.lims.exportimport.bulkimport.utils import translate as t
 from plone.dexterity.utils import iterSchemataForType
+from z3c.form.error import MultipleErrors
+from z3c.form.interfaces import IManagerValidator
+from z3c.form.interfaces import IValidator
 from z3c.form.validator import Data
+from z3c.form.validator import InvariantsValidator
+from z3c.form.validator import NoInputData
+from z3c.form.validator import SimpleFieldValidator
+from zope.component import getMultiAdapter
 from zope.interface import Invalid
 from zope.schema import getFieldsInOrder
 
@@ -99,14 +108,19 @@ class RecordData(Data):
     def __getattr__(self, name):
         value = super(RecordData, self).__getattr__(name)
         self._used.add(name)
+        if value is None and self._Data_schema___[name].required:
+            # the form does not submit missing values. They are reported by
+            # the field itself
+            raise NoInputData(name)
         return value
 
 
 def get_dx_errors(obj, portal_type, values):
-    """Returns the errors of the rules between the fields of a Dexterity
-    record with the new values
+    """Returns the errors of a Dexterity record with the new values
 
-    Each value is validated by its own field before.
+    These are the ones of the rules between the fields and of the validators
+    that are registered for the edit form. Each value is validated by its own
+    field before.
     """
     is_new = api.get_portal_type(obj) != portal_type
     schemata = list(iterSchemataForType(portal_type))
@@ -123,14 +137,67 @@ def get_dx_errors(obj, portal_type, values):
     context = None if is_new else obj
     errors = []
     for schema in schemata:
-        for rule in get_invariants(schema):
+        for name, field in getFieldsInOrder(schema):
+            if name in values:
+                message = validate_dx_field(field, values[name], obj)
+                if message:
+                    errors.append(
+                        ValidationError(name, message, set([name])))
+        for rule in get_rules(schema, obj):
             record = RecordData(schema, data, context)
-            try:
-                rule(record)
-            except Invalid as exc:
+            for exc in rule(record):
                 errors.append(ValidationError(
                     None, get_validation_message(exc), record._used))
     return errors
+
+
+def get_form_validator(provided, obj, field_or_schema, default):
+    """Returns the validator that is registered for the edit form
+
+    :param default: class of the validator used if there is no other
+    :returns: None for the default validator
+    """
+    # there is neither a form nor a widget
+    validator = getMultiAdapter(
+        (obj, api.get_request(), None, field_or_schema, None), provided)
+    return None if type(validator) is default else validator
+
+
+def validate_dx_field(field, value, obj):
+    """Returns the error of the validator of the edit form, None if valid
+    """
+    validator = get_form_validator(
+        IValidator, obj, field, SimpleFieldValidator)
+    if validator is None:
+        return None
+    try:
+        validator.validate(value)
+    except (Invalid, MultipleErrors) as exc:
+        return get_validation_message(exc)
+    except UnicodeError as exc:
+        return get_message(exc)
+
+
+def get_rules(schema, obj):
+    """Returns the functions that return the errors between the fields
+    """
+    validator = get_form_validator(
+        IManagerValidator, obj, schema, InvariantsValidator)
+    if validator is not None:
+        # validates the invariants as well
+        return [validator.validateObject]
+    return [partial(get_invariant_errors, rule)
+            for rule in get_invariants(schema)]
+
+
+def get_invariant_errors(rule, record):
+    try:
+        rule(record)
+    except NoInputData:
+        return []
+    except Invalid as exc:
+        return [exc]
+    return []
 
 
 def get_invariants(schema):
@@ -146,3 +213,18 @@ def get_dx_value(obj, field):
     except AttributeError:
         # fields of a behavior that were never stored
         return field.default
+
+
+def is_valid_dx_value(obj, field):
+    """Returns whether the stored value is valid once its strings are decoded
+
+    Default values and setters might store encoded strings, that the field
+    does not accept, but the edit form submits them decoded.
+    """
+    if api.is_at_content(obj):
+        return False
+    try:
+        field.bind(obj).validate(decode(get_dx_value(obj, field)))
+    except Invalid:
+        return False
+    return True

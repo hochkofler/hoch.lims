@@ -93,6 +93,12 @@ class ITableField(Interface):
         Contains the values the form submits together with the columns.
         """
 
+    def get_submitted(lines):
+        """Returns the lines as the form would submit them
+
+        The validators of the form do not expect anything else.
+        """
+
     def validate(obj, lines):
         """Validates the whole table. The rules of the record are validated
         afterwards

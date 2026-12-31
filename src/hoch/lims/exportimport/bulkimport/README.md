@@ -55,6 +55,10 @@ The import is stricter than the edit form in these cases:
   number. See `unique_fields`.
 * The limits of a service must be numbers.
 
+It is less strict in this case: the edit form of a service only offers the
+methods, instruments and calculations that are active and fit to each other,
+while the import accepts any of them.
+
 ## Support further types
 
 Register a named adapter of the portal. The name is the portal type:
@@ -73,7 +77,9 @@ Register a named adapter of the portal. The name is the portal type:
         factory=".types.Methods"
         />
 
-The columns are the fields of the edit form that have a converter.
+The columns are the fields of the edit form that have a converter. The
+validators that are registered for the edit form are called as well. They get
+neither a form nor a widget, so those that require one are skipped.
 
 ## Support tables
 
@@ -133,6 +139,8 @@ that are filled from it:
   that contains the table or with a fixed `Value`. The values are compared as
   they are stored, e.g. a checked checkbox of an Archetypes table is `on`.
 * Conditions also tell apart records with the same name.
+* If a record is given, the conditions whose column or field is empty are not
+  checked.
 * New rows without a value for the column are linked to the only record that
   fulfils all the conditions. It is an error if there are several.
 * The columns are filled when the link is set or changed, unless they have a
@@ -162,7 +170,8 @@ another record. It declares the table and the values the line must have:
     )
 
 * The column names the record that contains the line. The record needs exactly
-  one line that fulfils `lines`, everything else is an error.
+  one line that fulfils `lines`, everything else is an error. This includes a
+  missing value of the row for one of them.
 * `conditions` are the ones of the record, like in the other links.
 * New rows without a value for the column are linked to the only line of all
   the records that fulfils both `conditions` and `lines`, if there is one.

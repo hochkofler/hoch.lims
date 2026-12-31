@@ -7,6 +7,7 @@ from bika.lims import api
 from hoch.lims import messageFactory as _
 from Products.Archetypes.interfaces.field import ITextField
 from senaite.core import i18n
+from z3c.form.error import MultipleErrors
 
 
 def translate(message):
@@ -64,6 +65,10 @@ def get_validation_message(exc):
     The error of a table contains those of its lines, and these the ones of
     each column.
     """
+    if isinstance(exc, MultipleErrors):
+        # list of (number of the line, name, message)
+        return u", ".join(u"{}: {}".format(
+            error[0], api.safe_unicode(error[-1])) for error in exc.errors)
     contained = exc.args[0] if exc.args else None
     if isinstance(contained, (list, tuple)):
         messages = []

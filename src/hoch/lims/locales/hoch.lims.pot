@@ -1476,6 +1476,14 @@ msgstr ""
 msgid "bulkimport_error_formula"
 msgstr ""
 
+#. Default: "The table has another line for the service '${keyword}'"
+msgid "bulkimport_error_service_duplicated"
+msgstr ""
+
+#. Default: "The value to find the line is missing (${column})"
+msgid "bulkimport_error_link_line_missing"
+msgstr ""
+
 #. Default: "The value cannot contain line breaks"
 msgid "bulkimport_error_single_line"
 msgstr ""

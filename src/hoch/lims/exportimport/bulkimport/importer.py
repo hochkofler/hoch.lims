@@ -26,6 +26,7 @@ from hoch.lims.exportimport.bulkimport.utils import get_message
 from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from hoch.lims.exportimport.bulkimport.utils import get_validation_message
 from hoch.lims.exportimport.bulkimport.utils import translate as t
+from hoch.lims.exportimport.bulkimport.validation import is_valid_dx_value
 from hoch.lims.exportimport.bulkimport.validation import validate_record
 from Products.Archetypes.event import ObjectEditedEvent
 from ZODB.POSException import ConflictError
@@ -205,6 +206,9 @@ class BaseImporter(object):
             source.links, self.converters, self.resolver)
         # names of the fields whose lines are in other sheets of the workbook
         self.table_fields = set()
+        # list of (record, values, form, report) whose errors might depend on
+        # those lines
+        self.pending = []
 
     def get_required_keys(self):
         """Returns the keys of the importers that have to be processed before
@@ -228,9 +232,8 @@ class BaseImporter(object):
             # do not try to convert the value again
             row.cells.pop(name, None)
             report.add_error(get_message(exc), field=name)
-        if row.is_new:
-            for name, cell in self.defaults.items():
-                row.cells.setdefault(name, cell)
+        for name, cell in row.defaults.items():
+            row.cells.setdefault(name, cell)
 
         values = OrderedDict()
         for name, converter in self.converters.items():
@@ -380,8 +383,11 @@ class BaseImporter(object):
         raise NotImplementedError("Must be implemented by subclass")
 
     def finish(self):
-        """Called when all the sheets of the workbook have been processed
+        """Validates the records once all their tables have been stored
         """
+        for obj, values, form, report in self.pending:
+            with self.collect_errors(report):
+                self.check_record(obj, values, report, form=form)
 
     def get_id_columns(self):
         """Returns the columns that are not values of the record
@@ -471,9 +477,6 @@ class SheetImporter(BaseImporter):
         self.processed = set()
         # list of (record, report) of the new records
         self.created = []
-        # list of (record, values, report) whose errors might depend on the
-        # lines in other sheets
-        self.pending = []
 
     def process_rows(self):
         self.load_objects()
@@ -589,7 +592,8 @@ class SheetImporter(BaseImporter):
                 default=u"You are not allowed to create this record")))
             return
         values = self.get_values(
-            RowData(self.blank, row.values, self.converters), report)
+            RowData(self.blank, row.values, self.converters,
+                    defaults=self.defaults), report)
         is_pending = not report.errors and self.check_record(
             self.blank, values, report, skip=self.table_fields)
         if report.errors:
@@ -601,7 +605,7 @@ class SheetImporter(BaseImporter):
         self.check_stored(self.get_row(obj), report)
         self.created.append((obj, report))
         if is_pending:
-            self.pending.append((obj, values, report))
+            self.pending.append((obj, values, None, report))
         self.processed.add(api.get_uid(obj))
         self.remember(obj)
 
@@ -620,27 +624,25 @@ class SheetImporter(BaseImporter):
             return
         report.action = ACTION_UPDATE
         if is_pending:
-            self.pending.append((obj, values, report))
+            self.pending.append((obj, values, None, report))
         self.edit(obj, values)
         self.check_stored(self.get_row(obj), report)
         self.notify_modified(obj)
         self.remember(obj)
 
     def finish(self):
-        """Validates the records once their tables have been stored
-        """
+        super(SheetImporter, self).finish()
         for obj, report in self.created:
             with self.collect_errors(report):
                 self.check_object(obj, report)
-        for obj, values, report in self.pending:
-            with self.collect_errors(report):
-                self.check_record(obj, values, report)
 
     def check_object(self, obj, report):
         """Reports the validation errors of a new record
         """
         fields = api.get_fields(obj)
         for name, error in (api.validate(obj) or {}).items():
+            if name in fields and is_valid_dx_value(obj, fields[name]):
+                continue
             # the errors of the rules between fields have the name of the
             # schema, which means nothing to the user
             report.add_error(t(error), field=name if name in fields else None)
@@ -732,7 +734,8 @@ class TableImporter(BaseImporter):
         index = self.find_line(changes, row)
         if index is None:
             line = self.table_field.get_new_line()
-            data = RowData(obj, row.values, self.converters)
+            data = RowData(obj, row.values, self.converters,
+                           defaults=self.defaults)
         else:
             line = changes.table[index]
             data = self.get_row(obj, line, row.values)
@@ -769,6 +772,11 @@ class TableImporter(BaseImporter):
             data = RowData(changes.obj, row.values, self.converters)
             cells = [self.links.normalize(data, name) for name in names]
         found = [index for index, key in enumerate(keys) if key == cells]
+        if not found:
+            # the code of the linked record might have changed
+            found = [index for index, key in enumerate(keys) if all(
+                cell == text or self.links.is_same(name, cell, text)
+                for name, cell, text in zip(names, cells, key))]
         return self.select(found, changes.processed)
 
     def get_ambiguous_message(self):
@@ -783,10 +791,15 @@ class TableImporter(BaseImporter):
         field_name = self.table.field_name
         lines = self.table_field.prepare(obj, changes.table)
         self.table_field.validate(obj, lines)
-        self.check_record(obj, {field_name: lines}, report,
-                          form=self.table.get_form(obj, lines))
+        values = {field_name: self.table_field.get_submitted(lines)}
+        form = self.table.get_form(obj, lines)
+        is_pending = self.check_record(
+            obj, values, report, form=form,
+            skip=self.table_fields - set([field_name]))
         if report.errors:
             return
+        if is_pending:
+            self.pending.append((obj, values, form, report))
         self.edit(obj, {field_name: lines})
         self.check_table(changes)
         self.notify_modified(obj)

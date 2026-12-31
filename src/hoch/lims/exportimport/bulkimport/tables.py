@@ -4,6 +4,7 @@ from collections import OrderedDict
 
 from bika.lims import api
 from bika.lims.browser.fields import ResultsRangesField
+from hoch.lims import messageFactory as _
 from hoch.lims.exportimport.bulkimport.converters import BooleanConverter
 from hoch.lims.exportimport.bulkimport.converters import FieldConverter
 from hoch.lims.exportimport.bulkimport.converters import find_option
@@ -18,6 +19,7 @@ from hoch.lims.exportimport.bulkimport.links import get_converters
 from hoch.lims.exportimport.bulkimport.types import create_blank
 from hoch.lims.exportimport.bulkimport.types import get_type_info
 from hoch.lims.exportimport.bulkimport.utils import get_validation_message
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from senaite.core.browser.fields.records import RecordsField
 from senaite.core.schema.interfaces import IDataGridField
 from zope.component import adapter
@@ -155,10 +157,12 @@ class DXTableField(object):
     def prepare(self, obj, lines):
         return map(dict, lines)
 
+    def get_submitted(self, lines):
+        return [self.normalize(line) for line in lines]
+
     def validate(self, obj, lines):
-        lines = [self.normalize(line) for line in lines]
         try:
-            self.field.bind(obj).validate(lines)
+            self.field.bind(obj).validate(self.get_submitted(lines))
         except Invalid as exc:
             raise ValueError(get_validation_message(exc))
 
@@ -224,6 +228,9 @@ class ATTableField(object):
         # the validators need the whole table
         pass
 
+    def get_submitted(self, lines):
+        return lines
+
     def validate(self, obj, lines):
         # the validators need the whole record
         pass
@@ -240,12 +247,20 @@ class ATResultsRangesTableField(ATTableField):
 
     def prepare(self, obj, lines):
         lines = super(ATResultsRangesTableField, self).prepare(obj, lines)
+        known = set(line.get("uid") for line in lines)
         for line in lines:
             if api.is_uid(line.get("uid")) and line["uid"] != "0":
                 continue
             uids = self.resolver.find_by_conditions(
                 ("AnalysisService", ),
                 [("Keyword", to_texts(line.get("keyword")))])
+            if uids & known:
+                # the line contains a former keyword of the service
+                raise ValueError(t(_(
+                    u"bulkimport_error_service_duplicated",
+                    default=u"The table has another line for the service "
+                            u"'${keyword}'",
+                    mapping={"keyword": to_text(line.get("keyword"))})))
             if len(uids) == 1:
                 line["uid"] = uids.pop()
                 service = api.get_object_by_uid(line["uid"])
