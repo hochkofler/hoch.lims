@@ -1,0 +1,111 @@
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:tal="http://xml.zope.org/namespaces/tal"
+      xmlns:metal="http://xml.zope.org/namespaces/metal"
+      xmlns:i18n="http://xml.zope.org/namespaces/i18n"
+      metal:use-macro="here/main_template/macros/master"
+      i18n:domain="hoch.lims">
+  <body>
+
+    <metal:content-title fill-slot="content-title">
+      <h1 i18n:translate="bulkimport_title">Bulk import</h1>
+    </metal:content-title>
+
+    <metal:content-description fill-slot="content-description">
+      <div class="documentDescription"
+           i18n:translate="bulkimport_description">
+        Create or update many records at once from a spreadsheet
+      </div>
+    </metal:content-description>
+
+    <metal:content-core fill-slot="content-core">
+
+      <h2 i18n:translate="bulkimport_heading_template">1. Get the spreadsheet</h2>
+      <form name="bulkimport_template"
+            class="form-inline mb-4"
+            method="GET"
+            tal:attributes="action string:${context/absolute_url}/bulk_import_template">
+        <select name="portal_type"
+                class="form-control form-control-sm mr-3">
+          <option tal:repeat="item view/get_types"
+                  tal:attributes="value item/name"
+                  tal:content="item/title"/>
+        </select>
+        <label class="mr-3">
+          <input type="checkbox" name="with_data" value="1"
+                 class="mr-1" checked="checked"/>
+          <span i18n:translate="bulkimport_with_data">With the existing records</span>
+        </label>
+        <input type="submit"
+               class="btn btn-sm btn-outline-secondary"
+               value="Download"
+               i18n:attributes="value bulkimport_button_download"/>
+      </form>
+
+      <h2 i18n:translate="bulkimport_heading_upload">2. Upload the changes</h2>
+      <ul class="text-muted">
+        <li i18n:translate="bulkimport_help_rows">
+          The first three rows are the header. Do not change the first one and
+          start the records in the fourth row.
+        </li>
+        <li i18n:translate="bulkimport_help_empty">
+          Empty cells and missing columns do not change the record.
+        </li>
+        <li i18n:translate="bulkimport_help_uid">
+          The UID always identifies the record. Keep it to change the code or
+          the title.
+        </li>
+        <li i18n:translate="bulkimport_help_lines">
+          Write one value per line in cells with several values.
+        </li>
+      </ul>
+
+      <form name="bulkimport"
+            class="senaite-ajax-form"
+            ajax-submit="1"
+            method="POST"
+            enctype="multipart/form-data">
+        <input tal:replace="structure context/@@authenticator/authenticator"/>
+        <input type="hidden" name="form_adapter_name" value="bulk_import_form"/>
+
+        <div class="form-row">
+          <div class="form-group col-sm-3">
+            <label for="bulkimport-mode"
+                   i18n:translate="bulkimport_label_mode">Operation</label>
+            <select name="mode" id="bulkimport-mode"
+                    class="form-control form-control-sm">
+              <option tal:repeat="item view/get_modes"
+                      tal:attributes="value python:item[0]"
+                      tal:content="python:item[1]"/>
+            </select>
+          </div>
+          <div class="form-group col-sm-3">
+            <label for="bulkimport-match"
+                   i18n:translate="bulkimport_label_match">Identify records by</label>
+            <select name="match_by" id="bulkimport-match"
+                    class="form-control form-control-sm">
+              <option tal:repeat="item view/get_matches"
+                      tal:attributes="value python:item[0]"
+                      tal:content="python:item[1]"/>
+            </select>
+          </div>
+          <div class="form-group col-sm-6">
+            <label for="bulkimport-file"
+                   i18n:translate="bulkimport_label_file">File (.xlsx)</label>
+            <input type="file" name="file" id="bulkimport-file"
+                   class="form-control-file"
+                   accept=".xlsx"/>
+          </div>
+        </div>
+
+        <input type="submit"
+               class="btn btn-sm btn-primary"
+               name="bulkimport_preview"
+               value="Preview"
+               i18n:attributes="value bulkimport_button_preview"/>
+
+        <div id="bulkimport-report" class="pt-4"></div>
+      </form>
+
+    </metal:content-core>
+  </body>
+</html>

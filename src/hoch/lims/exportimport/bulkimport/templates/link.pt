@@ -1,0 +1,6 @@
+<div class="mb-3" i18n:domain="hoch.lims">
+  <a tal:attributes="href string:${view/portal_url}/bulk_import"
+     i18n:translate="bulkimport_link">
+    Create or update many records at once from a spreadsheet
+  </a>
+</div>

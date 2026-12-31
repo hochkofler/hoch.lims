@@ -3,6 +3,8 @@
     xmlns:plone="http://namespaces.plone.org/plone"
     i18n_domain="hoch.lims">
 
+  <include package=".bulkimport"/>
+
   <adapter
     for="*"
     name="nexera_ascii_importer"

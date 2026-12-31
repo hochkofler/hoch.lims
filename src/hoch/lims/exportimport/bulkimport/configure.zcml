@@ -1,0 +1,97 @@
+<configure
+    xmlns="http://namespaces.zope.org/zope"
+    xmlns:browser="http://namespaces.zope.org/browser"
+    i18n_domain="hoch.lims">
+
+  <!-- Views -->
+  <browser:page
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      name="bulk_import"
+      class=".browser.BulkImportView"
+      permission="senaite.core.permissions.ManageBika"
+      layer="hoch.lims.interfaces.IHochLims"
+      />
+
+  <browser:page
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      name="bulk_import_template"
+      class=".browser.BulkImportTemplateView"
+      permission="senaite.core.permissions.ManageBika"
+      layer="hoch.lims.interfaces.IHochLims"
+      />
+
+  <!-- Link in the import view -->
+  <browser:viewlet
+      name="hoch.lims.bulk_import_link"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      manager="plone.app.layout.viewlets.interfaces.IAboveContentBody"
+      view="senaite.core.exportimport.dataimport.ImportView"
+      class=".browser.BulkImportLinkViewlet"
+      permission="senaite.core.permissions.ManageBika"
+      layer="hoch.lims.interfaces.IHochLims"
+      />
+
+  <!-- Form adapter -->
+  <adapter
+      name="bulk_import_form"
+      for="Products.CMFCore.interfaces.ISiteRoot
+           hoch.lims.interfaces.IHochLims"
+      provides="senaite.core.interfaces.IAjaxEditForm"
+      factory=".browser.EditForm"
+      />
+
+  <!-- Supported types -->
+  <adapter
+      name="AnalysisService"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      factory=".types.AnalysisServices"
+      />
+
+  <adapter
+      name="Instrument"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      factory=".types.Instruments"
+      />
+
+  <adapter
+      name="SampleType"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      factory=".types.SampleTypes"
+      />
+
+  <adapter
+      name="MarketingAuthorization"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      factory=".pharma.MarketingAuthorizations"
+      />
+
+  <adapter
+      name="PharmaceuticalProduct"
+      for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+      factory=".pharma.PharmaceuticalProducts"
+      />
+
+  <!-- Field converters -->
+  <adapter factory=".converters.ATBooleanConverter"/>
+  <adapter factory=".converters.DXBooleanConverter"/>
+  <adapter factory=".converters.ATIntegerConverter"/>
+  <adapter factory=".converters.DXIntegerConverter"/>
+  <adapter factory=".converters.ATFloatConverter"/>
+  <adapter factory=".converters.DXFloatConverter"/>
+  <adapter factory=".converters.DXDecimalConverter"/>
+  <adapter factory=".converters.ATFixedPointConverter"/>
+  <adapter factory=".converters.DXTextLineConverter"/>
+  <adapter factory=".converters.DXTextConverter"/>
+  <adapter factory=".converters.ATTextConverter"/>
+  <adapter factory=".converters.ATStringConverter"/>
+  <adapter factory=".converters.ATLinesConverter"/>
+  <adapter factory=".converters.DXChoiceConverter"/>
+  <adapter factory=".converters.dx_list_converter"/>
+  <adapter factory=".converters.ATReferenceConverter"/>
+  <adapter factory=".converters.DXReferenceConverter"/>
+  <adapter factory=".converters.DXDatetimeConverter"/>
+  <adapter factory=".converters.ATDateTimeConverter"/>
+  <adapter factory=".converters.DXDurationConverter"/>
+  <adapter factory=".converters.ATDurationConverter"/>
+
+</configure>
