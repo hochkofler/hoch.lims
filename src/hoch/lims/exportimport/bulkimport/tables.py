@@ -248,6 +248,8 @@ class ATResultsRangesTableField(ATTableField):
                 [("Keyword", to_texts(line.get("keyword")))])
             if len(uids) == 1:
                 line["uid"] = uids.pop()
+                service = api.get_object_by_uid(line["uid"])
+                line["keyword"] = service.getKeyword()
         return lines
 
 

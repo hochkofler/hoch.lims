@@ -23,12 +23,13 @@ the permission `senaite.core: Manage Bika`.
 * Any character can be used in the texts. The exceptions are the ones of
   SENAITE: the keyword of a service and the prefix of a sample type are limited
   to some characters, and the description of some types cannot contain closing
-  HTML tags. Characters that look the same are the same when records are
-  searched, no matter how they are encoded, but are stored as they are given.
+  HTML tags. Characters that look the same are the same when records and
+  options are searched, no matter how they are encoded, but are stored as they
+  are given. Spaces at the beginning and at the end are removed.
 * Texts that do not fit into a cell (32767 characters) are left out of the
   export, so they are not changed.
-* Formulas need a value. Files that were not created by a spreadsheet
-  application must be opened and saved with one before.
+* Formulas need a value, that can be an empty text. Files that were not created
+  by a spreadsheet application must be opened and saved with one before.
 * Dates have the format `YYYY-MM-DD`, durations look like `1d 2h 30m`.
 
 ## Import
@@ -42,8 +43,17 @@ Modified records are validated, reindexed and added to the audit log in the
 same way as when they are saved with the edit form.
 
 All the values of a row are validated together before they are stored, because
-some of them depend on each other, e.g. the limits of a service. Errors other
-fields of the record had before do not prevent the update. See `validation.py`.
+some of them depend on each other, e.g. the limits of a service. Errors the
+record had before do not prevent the update, unless they depend on one of the
+values that change. If the lines of a table are in the same workbook, the values
+that depend on them are validated at the end. See `validation.py`.
+
+The import is stricter than the edit form in these cases:
+
+* Codes and titles must be unique, because they identify the records. SENAITE
+  allows services with the same title and instruments with the same asset
+  number. See `unique_fields`.
+* The limits of a service must be numbers.
 
 ## Support further types
 
@@ -120,7 +130,8 @@ that are filled from it:
 
 * The condition is fulfilled if the field of the linked record has a value in
   common with a `Column` of the same row, with a `RecordField` of the record
-  that contains the table or with a fixed `Value`.
+  that contains the table or with a fixed `Value`. The values are compared as
+  they are stored, e.g. a checked checkbox of an Archetypes table is `on`.
 * Conditions also tell apart records with the same name.
 * New rows without a value for the column are linked to the only record that
   fulfils all the conditions. It is an error if there are several.
@@ -157,8 +168,9 @@ another record. It declares the table and the values the line must have:
   the records that fulfils both `conditions` and `lines`, if there is one.
 * The columns are filled from the columns of the line.
 * Types can also link to a line, not only tables.
-* If the table is in the same workbook, its sheet is processed before. Within
-  the same sheet, only the changes of the previous rows are considered.
+* If the table is in the same workbook, its sheet is processed before, except
+  for the tables of the same type. Within the same sheet, only the changes of
+  the previous rows are considered.
 
 The position of a line is never used to refer to it, because it changes when
 lines are added or removed.

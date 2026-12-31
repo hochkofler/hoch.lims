@@ -1472,3 +1472,11 @@ msgstr ""
 #. Default: "The formula has no value, open the file in a spreadsheet application and save it"
 msgid "bulkimport_error_formula"
 msgstr ""
+
+#. Default: "The value cannot contain line breaks"
+msgid "bulkimport_error_single_line"
+msgstr ""
+
+#. Default: "The value is not valid or contains characters that are not supported"
+msgid "bulkimport_error_characters"
+msgstr ""

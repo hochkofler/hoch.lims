@@ -1,16 +1,25 @@
 # -*- coding: utf-8 -*-
 
+from collections import namedtuple
+
 from bika.lims import api
+from hoch.lims import logger
 from hoch.lims.exportimport.bulkimport.types import is_editable_at_field
 from hoch.lims.exportimport.bulkimport.utils import encode
+from hoch.lims.exportimport.bulkimport.utils import FormData
+from hoch.lims.exportimport.bulkimport.utils import get_message
 from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from hoch.lims.exportimport.bulkimport.utils import get_validation_message
 from hoch.lims.exportimport.bulkimport.utils import submitted_form
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from plone.dexterity.utils import iterSchemataForType
-from senaite.core.i18n import translate as t
 from z3c.form.validator import Data
 from zope.interface import Invalid
 from zope.schema import getFieldsInOrder
+
+# `field` is None if the error does not belong to a single field. `used` are
+# the names of the values the outcome depends on
+ValidationError = namedtuple("ValidationError", ["field", "message", "used"])
 
 
 def validate_record(obj, portal_type, values, form=None):
@@ -20,26 +29,21 @@ def validate_record(obj, portal_type, values, form=None):
     the edit form is submitted. Some of them are only valid in combination
     with others, e.g. the limits of an analysis service.
 
-    The errors other fields had before are left out, because they must not
-    prevent the update of the record.
+    Errors that do not depend on any of the values are left out. The record
+    had them before, so they must not prevent the update.
 
     :param obj: record, or the context to validate a new one against. See
         `BulkImportType.get_blank`
     :param values: new values by field name
     :param form: further form data the validators might look for
-    :returns: list of (field name or None, message)
+    :returns: list of `ValidationError`
     """
-    def get_errors(values, form=None):
-        if api.is_at_content(obj):
-            return get_at_errors(obj, values, form)
-        return get_dx_errors(obj, portal_type, values)
-
-    errors = get_errors(values, form)
-    if all(name in values for name, message in errors):
-        return errors
-    known = get_errors({})
-    return [error for error in errors
-            if error[0] in values or error not in known]
+    if api.is_at_content(obj):
+        errors = get_at_errors(obj, values, form)
+    else:
+        errors = get_dx_errors(obj, portal_type, values)
+    names = set(values).union(form or ())
+    return [error for error in errors if names & error.used]
 
 
 def get_at_errors(obj, values, form=None):
@@ -54,7 +58,7 @@ def get_at_errors(obj, values, form=None):
     data.update(values)
     data.update(encode(form or {}))
     # missing values are not submitted
-    data = dict(item for item in data.items() if item[1] is not None)
+    data = FormData(item for item in data.items() if item[1] is not None)
     errors = []
     with submitted_form(data) as request:
         for field in fields:
@@ -65,10 +69,37 @@ def get_at_errors(obj, values, form=None):
                 accessor = field.getEditAccessor(obj) or \
                     field.getAccessor(obj)
                 value = accessor() if accessor else field.get(obj)
-            error = field.validate(value, obj, errors={}, REQUEST=request)
+            data.used = set([name])
+            error = validate_at_field(field, value, obj, request)
             if error:
-                errors.append((name, t(error)))
+                errors.append(ValidationError(name, t(error), data.used))
     return errors
+
+
+def validate_at_field(field, value, obj, request):
+    """Returns the error of the value, None if it is valid
+    """
+    try:
+        return field.validate(value, obj, errors={}, REQUEST=request)
+    except UnicodeError as exc:
+        # some validators fail to build their own message
+        logger.warning("Bulk import: validator of %r failed: %r",
+                       field.getName(), exc)
+        return get_message(exc)
+
+
+class RecordData(Data):
+    """Values of a Dexterity record that remembers which ones were read
+    """
+
+    def __init__(self, schema, data, context):
+        self._used = set()
+        super(RecordData, self).__init__(schema, data, context)
+
+    def __getattr__(self, name):
+        value = super(RecordData, self).__getattr__(name)
+        self._used.add(name)
+        return value
 
 
 def get_dx_errors(obj, portal_type, values):
@@ -92,14 +123,21 @@ def get_dx_errors(obj, portal_type, values):
     context = None if is_new else obj
     errors = []
     for schema in schemata:
-        found = []
-        try:
-            schema.validateInvariants(Data(schema, data, context), found)
-        except Invalid:
-            # contains the errors that were found
-            pass
-        errors.extend((None, get_validation_message(exc)) for exc in found)
+        for rule in get_invariants(schema):
+            record = RecordData(schema, data, context)
+            try:
+                rule(record)
+            except Invalid as exc:
+                errors.append(ValidationError(
+                    None, get_validation_message(exc), record._used))
     return errors
+
+
+def get_invariants(schema):
+    """Returns the rules between the fields of the schema
+    """
+    return [rule for iface in schema.__iro__
+            for rule in iface.queryDirectTaggedValue("invariants", ())]
 
 
 def get_dx_value(obj, field):

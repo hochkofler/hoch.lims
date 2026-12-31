@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 
+import unicodedata
 from collections import OrderedDict
 
 import six
@@ -18,6 +19,7 @@ from hoch.lims.exportimport.bulkimport.references import ReferenceResolver
 from hoch.lims.exportimport.bulkimport.tables import BulkImportTable
 from hoch.lims.exportimport.bulkimport.types import AnalysisServices
 from hoch.lims.exportimport.bulkimport.types import BulkImportType
+from hoch.lims.exportimport.bulkimport.types import SampleTypes
 from hoch.lims.exportimport.bulkimport.workbook import create_table_template
 from hoch.lims.exportimport.bulkimport.workbook import create_template
 from hoch.lims.exportimport.bulkimport.workbook import read_workbook
@@ -62,6 +64,14 @@ class SpecRanges(BulkImportTable):
     defaults = {"min_operator": "geq", "max_operator": "leq"}
     links = (Link("keyword", ["AnalysisService"], value="Keyword",
                   fill={"rangecomment": "description"}), )
+
+
+class ResultOptions(BulkImportTable):
+    """Archetypes table that other fields of the record depend on
+    """
+    portal_type = "AnalysisService"
+    field_name = "ResultOptions"
+    key_columns = ("ResultValue", )
 
 
 class Specs(BulkImportType):
@@ -262,6 +272,74 @@ class TestBulkImportTables(BulkImportTablesTestCase):
             "choices": "C8|C18"}))
         self.assertActions(report, "create")
 
+    def test_errors_of_the_validators_tell_the_column(self):
+        # the validator fails to build its own message
+        report = self.apply(self.make("Service conditions", {
+            "record": "VAL", "title": "Flow", "default": u"Ñ"}))
+        self.assertError(report, "Conditions: The value is not valid")
+
+    def test_keys_written_in_another_way_do_not_change(self):
+        name = unicodedata.normalize("NFD", u"Presión")
+        self.service.setConditions([{"title": "Presión", "type": "text"}])
+        transaction.commit()
+        report = self.apply(self.make("Service conditions", {
+            "record": "VAL", "title": name, "default": "5"}))
+        self.assertActions(report, "update")
+        self.assertEqual([("default", u"", u"5")], report.rows[0].changes)
+        self.assertEqual("Presión", self.service.getConditions()[0]["title"])
+
+    def test_options_and_default_result(self):
+        self.register(IBulkImportTable, "Result options", ResultOptions)
+        options = [
+            {"record": "PH", "ResultValue": "1", "ResultText": u"Sí"},
+            {"record": "PH", "ResultValue": "2", "ResultText": "No"}]
+        row = {"Keyword": "PH", "ResultType": "select", "DefaultResult": "2"}
+        # the default result has to be one of the options of the other sheet
+        self.assertActions(self.apply(self.make_workbook(
+            ("AnalysisService", [row]), ("Result options", options))),
+            "update", "create", "create")
+        self.assertEqual("2", self.ph.getDefaultResult())
+        transaction.commit()
+        new = dict(row, Keyword="NEW", title="New", Category=u"Química")
+        options = [dict(option, record="NEW") for option in options]
+        self.assertActions(self.apply(self.make_workbook(
+            ("Result options", options), ("AnalysisService", [new]))),
+            "create", "create", "create")
+        transaction.commit()
+        report = self.apply(self.make_workbook(
+            ("AnalysisService", [
+                dict(row, DefaultResult="4"),
+                dict(new, Keyword="NEW2", title="New 2", DefaultResult="4")]),
+            ("Result options", [
+                dict(options[0], record="PH", ResultValue="3",
+                     ResultText="c"),
+                dict(options[0], record="NEW2")])))
+        self.assertActions(report, "error", "error", "error", "error")
+        for item in report.rows:
+            self.assertEqual(1, len(item.errors))
+            self.assertIn("DefaultResult: ", item.errors[0])
+        # and with the stored ones if there is no such sheet
+        self.assertError(self.apply(self.make(
+            "AnalysisService", dict(row, DefaultResult="4"))),
+            "DefaultResult: ")
+
+    def test_former_errors_do_not_depend_on_the_message(self):
+        self.register(IBulkImportTable, "Result options", ResultOptions)
+        self.ph.setResultType("select")
+        self.ph.setResultOptions([
+            {"ResultValue": "1", "ResultText": "a"},
+            {"ResultValue": "2", "ResultText": "b"}])
+        self.ph.setDefaultResult("5")
+        transaction.commit()
+        # the default result is still not valid, like when the form is saved
+        for value, text in (("3", "c"), ("1", "z")):
+            self.assertError(self.apply(self.make("Result options", {
+                "record": "PH", "ResultValue": value, "ResultText": text})),
+                "DefaultResult: ")
+        self.assertActions(self.apply(self.make("Result options", {
+            "record": "PH", "ResultValue": "5", "ResultText": "e"})),
+            "create")
+
     def test_lines_identified_by_a_link(self):
         # by title and by code
         report = self.apply(self.make(
@@ -316,6 +394,24 @@ class TestBulkImportTables(BulkImportTablesTestCase):
         self.assertActions(self.preview(self.make(
             "Specification ranges",
             {"record": "Spec", "keyword": u"TAMAÑO", "min": 6})), "unchanged")
+
+    def test_ranges_without_a_link(self):
+        class Ranges(SpecRanges):
+            links = ()
+
+        self.register(IBulkImportTable, "Specification ranges", Ranges)
+        field = self.ph.getField("Keyword")
+        field.set(self.ph, "TAMAÑO")
+        self.ph.reindexObject()
+        transaction.commit()
+        report = self.apply(self.make("Specification ranges", {
+            "record": "Spec",
+            "keyword": unicodedata.normalize("NFD", u"TAMAÑO"), "min": 6}))
+        self.assertActions(report, "create")
+        line = self.get_ranges()[1]
+        # the keyword is the one of the service
+        self.assertEqual(
+            ("TAMAÑO", self.ph.UID()), (line["keyword"], line["uid"]))
 
     def test_lines_of_new_records(self):
         self.register(IBulkImportType, "AnalysisSpec", Specs)
@@ -413,6 +509,45 @@ class TestBulkImportLinks(BulkImportTablesTestCase):
         self.assertActions(report, "update")
         self.assertIn(("Unit", u"", u"mg"), report.rows[0].changes)
         self.assertEqual("mg", self.ph.getUnit())
+
+    def test_values_that_are_not_texts_are_filled(self):
+        class Services(AnalysisServices):
+            links = (Link("like", ["AnalysisService"], fill={
+                "MaxTimeAllowed": "MaxTimeAllowed",
+                "Accredited": "Accredited", "Price": "Price"}), )
+
+        class Types(SampleTypes):
+            links = (Link("like", ["SampleType"], fill={
+                "retention_period": "retention_period",
+                "min_volume": "min_volume"}), )
+
+        self.register(IBulkImportType, "AnalysisService", Services)
+        self.register(IBulkImportType, "SampleType", Types)
+        self.service.setAccredited(True)
+        transaction.commit()
+        self.assertActions(self.apply(self.make_workbook(
+            ("AnalysisService", [{"Keyword": "PH", "like": "VAL"}]),
+            ("SampleType", [
+                {"title": "C", "prefix": "C", "like": "TAB"}]))),
+            "update", "create")
+        self.assertEqual(
+            {"days": 1, "hours": 2, "minutes": 0}, dict(
+                (key, int(value)) for key, value
+                in self.ph.getMaxTimeAllowed().items()))
+        self.assertEqual(
+            (True, "10.00"), (self.ph.getAccredited(), self.ph.getPrice()))
+        self.assertEqual(
+            30, self.get("SampleType", "C").getRetentionPeriod()["days"])
+
+    def test_unknown_columns_of_the_conditions(self):
+        class Services(AnalysisServices):
+            links = (Link("like", ["AnalysisService"], fill={"Unit": "Unit"},
+                          conditions={"ProtocolID": Column("ProtocoID")}), )
+
+        self.register(IBulkImportType, "AnalysisService", Services)
+        self.assertError(self.apply(self.make(
+            "AnalysisService", {"Keyword": "PH", "like": "VAL"})),
+            "There is no column 'ProtocoID'")
 
     def test_conditions_are_checked(self):
         self.assertError(self.apply(self.make("AnalysisService", {
@@ -520,6 +655,24 @@ class TestBulkImportLineLinks(BulkImportTablesTestCase):
             ("VAL", "90", "105", "Like VAL"), self.get_line(self.other))
         self.assertNotIn("copy_from", [
             name for name, old, new in report.rows[0].changes])
+
+    def test_functions_receive_decoded_lines(self):
+        class Ranges(LinkedRanges):
+            links = (LinkedRanges.links[0], LineLink(
+                "copy_from", SpecRanges, lines={"keyword": Column("keyword")},
+                fill={"rangecomment": lambda line: u"→ {}".format(
+                    line["rangecomment"])}))
+
+        self.register(IBulkImportTable, "Specification ranges", Ranges)
+        self.create_spec("Third", self.sampletype, {
+            "keyword": "VAL", "min": "1", "rangecomment": "Ñandú"})
+        transaction.commit()
+        self.assertActions(self.apply(self.make_ranges({
+            "record": "Other", "keyword": "VAL", "copy_from": "Third"})),
+            "create")
+        spec = self.get("AnalysisSpec", "Other")
+        self.assertEqual(
+            "→ Ñandú", spec.getResultsRange()[0]["rangecomment"])
 
     def test_only_line_that_fulfils_the_conditions(self):
         capsule = api.create(
@@ -697,6 +850,26 @@ class TestBulkImportWithTables(BulkImportTablesTestCase):
 
 
 class TestBulkImportTableViews(BulkImportTablesTestCase):
+
+    def test_titles_and_names_with_accents(self):
+        self.translate()
+        name = u"Límites ñ"
+        self.register(IBulkImportTable, name, SpecRanges)
+        browser = self.getBrowser()
+        browser.open(self.portal_url + "/bulk_import")
+        form = browser.getForm(name="bulkimport_template")
+        control = form.getControl(name="portal_type")
+        self.assertIn("AnalysisProfile: ñ Profile Analyses",
+                      map(api.to_utf8, control.displayOptions))
+        control.value = [api.to_utf8(name)]
+        form.submit()
+        sheet, = read_workbook(browser.contents)
+        self.assertEqual(name, sheet.name)
+        self.assertEqual("VAL", sheet.rows[0].values["keyword"])
+        for portal_type in ("AnalysisService", "SampleType", "Instrument"):
+            browser.open("{}/bulk_import_template?portal_type={}&with_data=1"
+                         "&with_tables=1".format(self.portal_url, portal_type))
+            self.assertTrue(read_workbook(browser.contents)[0].rows)
 
     def test_download_with_tables(self):
         browser = self.getBrowser()

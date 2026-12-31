@@ -17,9 +17,10 @@ from DateTime import DateTime
 from hoch.lims import messageFactory as _
 from hoch.lims.exportimport.bulkimport.interfaces import IFieldConverter
 from hoch.lims.exportimport.bulkimport.interfaces import IReferenceResolver
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from Products.Archetypes.interfaces import field as atfield
+from Products.Archetypes.Widget import StringWidget
 from senaite.core.api import dtime
-from senaite.core.i18n import translate as t
 from senaite.core.schema.interfaces import IDatetimeField
 from senaite.core.schema.interfaces import IDurationField
 from senaite.core.schema.interfaces import IUIDReferenceField
@@ -90,8 +91,9 @@ def to_decimal(cell):
     """Converts the value of a cell to a decimal number
     """
     try:
-        value = Decimal(to_text(cell))
-    except InvalidOperation:
+        # digits of other scripts are not supported by the validators
+        value = Decimal(to_text(cell).encode("ascii"))
+    except (InvalidOperation, UnicodeError):
         value = None
     if value is None or not value.is_finite():
         raise ValueError(t(_(
@@ -180,18 +182,18 @@ def find_option(options, cell):
 
     :param options: list of (value, title)
     """
-    text = to_text(cell)
+    text = to_key(cell)
     for value, title in options:
-        if to_text(value) == text:
+        if to_key(value) == text:
             return value
     matches = [value for value, title in options
-               if to_text(title).lower() == text.lower()]
+               if to_key(title).lower() == text.lower()]
     if len(matches) == 1:
         return matches[0]
     raise ValueError(t(_(
         u"bulkimport_error_option",
         default=u"'${value}' is not one of the available options",
-        mapping={"value": text})))
+        mapping={"value": to_text(cell)})))
 
 
 @implementer(IFieldConverter)
@@ -354,9 +356,19 @@ class ATStringConverter(FieldConverter):
             # kept as it is, because the number of decimals matters
             for line in lines:
                 to_decimal(line)
+        elif isinstance(self.field.widget, StringWidget):
+            # the same for the line breaks
+            for line in lines:
+                self.check_single_line(line)
         if self.is_multi_valued():
             return lines
         return lines[0]
+
+    def check_single_line(self, text):
+        if u"\n" in text or u"\r" in text:
+            raise ValueError(t(_(
+                u"bulkimport_error_single_line",
+                default=u"The value cannot contain line breaks")))
 
 
 @adapter(atfield.ILinesField, IReferenceResolver)

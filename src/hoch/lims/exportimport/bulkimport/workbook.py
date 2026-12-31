@@ -14,11 +14,15 @@ from hoch.lims.exportimport.bulkimport.converters import \
     ILLEGAL_CHARACTERS
 from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.utils import get_raw_value
-from openpyxl import load_workbook
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from openpyxl import Workbook
+from openpyxl.cell.text import Text
+from openpyxl.reader.excel import ExcelReader
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
-from senaite.core.i18n import translate as t
+from openpyxl.xml.constants import SHARED_STRINGS
+from openpyxl.xml.constants import SHEET_MAIN_NS
+from openpyxl.xml.functions import fromstring
 
 # The first row contains the names of the fields, followed by two rows with
 # information for the user. This is also the layout of the setup data sheets.
@@ -26,7 +30,12 @@ HEADER_ROWS = 3
 
 FORMULA_REGEX = re.compile(r"<(\w+:)?f[ />]")
 
-# Maximum number of characters of a cell
+# Characters that are not allowed in XML are written as `_x000D_`, and a text
+# that looks like that as `_x005F_x000D_`
+ESCAPED_REGEX = re.compile(u"_x([0-9A-Fa-f]{4})_")
+ESCAPE_REGEX = re.compile(u"_(?=x[0-9A-Fa-f]{4}_)")
+
+# Maximum number of characters of a cell, see `get_length`
 MAX_LENGTH = 32767
 
 XLSX_MIMETYPE = \
@@ -36,16 +45,59 @@ Sheet = namedtuple("Sheet", ["name", "columns", "rows"])
 Row = namedtuple("Row", ["number", "values", "errors"])
 
 
+class WorkbookReader(ExcelReader):
+    """Reader that keeps the texts as they are in the file
+
+    The original one removes parts of the escaped characters. They cannot be
+    told apart from the text afterwards.
+    """
+
+    def read_strings(self):
+        part = self.package.find(SHARED_STRINGS)
+        if part is None:
+            return
+        root = fromstring(self.archive.read(part.PartName[1:]))
+        self.shared_strings = [
+            Text.from_tree(node).content
+            for node in root.findall("{%s}si" % SHEET_MAIN_NS)]
+
+
+def load_workbook(data, data_only=False):
+    """Loads the workbook
+
+    :param data: content of the xlsx file
+    :param data_only: whether to read the values instead of the formulas
+    """
+    reader = WorkbookReader(six.BytesIO(data), data_only=data_only)
+    reader.read()
+    return reader.wb
+
+
+def unescape(value):
+    """Returns the value with the characters that are escaped in the file
+    """
+    if not isinstance(value, six.string_types):
+        return value
+    return ESCAPED_REGEX.sub(
+        lambda match: six.unichr(int(match.group(1), 16)), value)
+
+
+def escape(value):
+    """Returns the text the way it has to be written to the file
+    """
+    return ESCAPE_REGEX.sub(u"_x005F_", value)
+
+
 def read_workbook(data):
     """Reads the sheets of the workbook
 
     :param data: content of the xlsx file
     :returns: list of `Sheet`, with the cells that are not empty by column
     """
-    workbook = load_workbook(six.BytesIO(data), data_only=True)
+    workbook = load_workbook(data, data_only=True)
     if not has_formulas(data):
         return map(read_sheet, workbook.worksheets)
-    formulas = load_workbook(six.BytesIO(data))
+    formulas = load_workbook(data)
     return map(read_sheet, workbook.worksheets, formulas.worksheets)
 
 
@@ -67,16 +119,19 @@ def read_sheet(worksheet, formulas=None):
     rows = []
     for number, cells in enumerate(worksheet.iter_rows(), start=1):
         if number == 1:
-            columns = [to_text(cell.value) for cell in cells]
+            columns = [to_text(unescape(cell.value)) for cell in cells]
             continue
         if number <= HEADER_ROWS:
             continue
         row = Row(number, OrderedDict(), [])
         for index, cell in enumerate(cells):
             column = columns[index]
-            if to_text(cell.value) == u"":
-                if formulas and formulas.cell(
-                        row=number, column=index + 1).data_type == "f":
+            value = unescape(cell.value)
+            if to_text(value) == u"":
+                # an empty text is the result of the formula
+                if formulas and cell.data_type not in ("s", "str") and \
+                        formulas.cell(
+                            row=number, column=index + 1).data_type == "f":
                     # the file was not saved by a spreadsheet application
                     row.errors.append(u"{}: {}".format(column, t(_(
                         u"bulkimport_error_formula",
@@ -85,29 +140,43 @@ def read_sheet(worksheet, formulas=None):
                 continue
             if cell.data_type == "e":
                 row.errors.append(u"{}: {}".format(
-                    column, to_text(cell.value)))
-            row.values[column] = cell.value
+                    column, to_text(value)))
+            row.values[column] = value
         if row.values or row.errors:
             rows.append(row)
     return Sheet(worksheet.title, columns, rows)
 
 
-def write_row(worksheet, number, values):
+def write_row(worksheet, number, values, shorten=False):
     """Writes a row, with text that is never taken as a formula
+
+    :param shorten: whether to cut the texts that do not fit into a cell off,
+        they are left out otherwise
     """
     for index, value in enumerate(values, start=1):
         cell = worksheet.cell(row=number, column=index)
         if isinstance(value, six.string_types):
             value = ILLEGAL_CHARACTERS.sub(u"", api.safe_unicode(value))
-            if len(value) > MAX_LENGTH:
+            value = escape(value)
+            if get_length(value) > MAX_LENGTH:
                 # an empty cell does not change the record, but a text that is
                 # cut off would replace the whole one
-                continue
+                if not shorten:
+                    continue
+                value = value[:MAX_LENGTH // 2] + u"\u2026"
             cell.set_explicit_value(value, "s")
             # keep codes like 0012 as they are when the user edits them
             cell.number_format = "@"
         else:
             cell.value = value
+
+
+def get_length(text):
+    """Returns the length of the text for a spreadsheet application
+
+    Characters like the emojis count twice.
+    """
+    return len(text.encode("utf-16-le")) // 2
 
 
 def set_widths(worksheet, count, width=24):
@@ -285,5 +354,6 @@ def create_report(report):
         errors = u"\n".join(row.errors)
         for change in row.changes or [(u"", u"", u"")]:
             number += 1
-            write_row(worksheet, number, base + list(change) + [errors])
+            write_row(worksheet, number, base + list(change) + [errors],
+                      shorten=True)
     return save_workbook(workbook)

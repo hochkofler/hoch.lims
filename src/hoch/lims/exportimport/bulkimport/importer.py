@@ -21,11 +21,13 @@ from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.links import LinkResolver
 from hoch.lims.exportimport.bulkimport.links import RowData
 from hoch.lims.exportimport.bulkimport.references import ReferenceResolver
+from hoch.lims.exportimport.bulkimport.utils import encode
+from hoch.lims.exportimport.bulkimport.utils import get_message
 from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from hoch.lims.exportimport.bulkimport.utils import get_validation_message
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from hoch.lims.exportimport.bulkimport.validation import validate_record
 from Products.Archetypes.event import ObjectEditedEvent
-from senaite.core.i18n import translate as t
 from ZODB.POSException import ConflictError
 from zope.event import notify
 from zope.interface import Invalid
@@ -133,9 +135,17 @@ class BulkImporter(object):
                 report.ignored.append(sheet.name)
                 continue
             importers.append(importer)
+        for importer in importers:
+            importer.table_fields = set(
+                other.table.field_name for other in importers
+                if other.is_table and
+                other.portal_type == importer.portal_type)
         rows = {}
-        for importer in sort_importers(importers):
+        sorted_importers = sort_importers(importers)
+        for importer in sorted_importers:
             rows[importer] = importer.process()
+        for importer in sorted_importers:
+            importer.finish()
         for importer in importers:
             report.rows.extend(rows[importer])
         return report
@@ -193,6 +203,8 @@ class BaseImporter(object):
         self.converters = source.get_converters(self.resolver)
         self.links = LinkResolver(
             source.links, self.converters, self.resolver)
+        # names of the fields whose lines are in other sheets of the workbook
+        self.table_fields = set()
 
     def get_required_keys(self):
         """Returns the keys of the importers that have to be processed before
@@ -257,15 +269,40 @@ class BaseImporter(object):
         """
         raise NotImplementedError("Must be implemented by subclass")
 
-    def check_record(self, obj, values, report, form=None):
+    def check_record(self, obj, values, report, form=None, skip=()):
         """Reports the errors the record would have with the values
 
         :param obj: record, or the context to validate a new one against
         :param form: further form data the validators might look for
+        :param skip: names of the fields whose value is not known yet
+        :returns: whether there are errors that depend on the skipped fields
         """
-        for name, message in validate_record(
-                obj, self.portal_type, values, form):
-            report.add_error(message, field=name)
+        is_pending = False
+        for error in validate_record(obj, self.portal_type, values, form):
+            if error.used.intersection(skip):
+                is_pending = True
+                continue
+            report.add_error(error.message, field=error.field)
+        return is_pending
+
+    def edit(self, obj, values):
+        """Stores the values in the record
+        """
+        if api.is_at_content(obj):
+            # the same type of strings as when the form is submitted
+            values = encode(values)
+        for name, value in values.items():
+            api.edit(obj, **{name: value})
+
+    def discard_keys(self, row, names):
+        """Removes the cells the row was found by
+
+        They might be encoded in another way than the stored values, but this
+        is not a change.
+        """
+        for name in names:
+            if to_key(row.cells.get(name)) == to_key(row.get_cell(name)):
+                row.cells.pop(name, None)
 
     def check_required(self, cells, name):
         """Checks that the cell is not empty
@@ -342,6 +379,10 @@ class BaseImporter(object):
     def process_rows(self):
         raise NotImplementedError("Must be implemented by subclass")
 
+    def finish(self):
+        """Called when all the sheets of the workbook have been processed
+        """
+
     def get_id_columns(self):
         """Returns the columns that are not values of the record
         """
@@ -396,26 +437,12 @@ class BaseImporter(object):
         except ConflictError:
             raise
         except Exception as exc:
-            if type(exc) is ValueError:
-                report.add_error(get_message(exc))
-                return
-            logger.exception("Bulk import of %r failed in row %s",
-                             self.sheet.name, report.number)
-            report.add_error(u"{}: {}".format(
-                type(exc).__name__, get_message(exc)))
-
-    def check_object(self, obj, report, fields=None):
-        """Reports the validation errors of the whole record
-
-        :param fields: names of the modified fields. The errors the other
-            fields had before are not reported
-        """
-        if fields is not None and api.is_at_content(obj):
-            # the modified fields have been validated already
-            return
-        for name, error in (api.validate(obj) or {}).items():
-            if fields is None or name in fields or name not in self.fields:
-                report.add_error(t(error), field=name)
+            message = get_message(exc)
+            if type(exc) is not ValueError:
+                logger.exception("Bulk import of %r failed in row %s",
+                                 self.sheet.name, report.number)
+                message = u"{}: {}".format(type(exc).__name__, message)
+            report.add_error(message)
 
     def notify_modified(self, obj):
         """Reindexes the record and takes the snapshot for the audit log
@@ -442,6 +469,11 @@ class SheetImporter(BaseImporter):
         self.objects = OrderedDict()
         self.values = {}
         self.processed = set()
+        # list of (record, report) of the new records
+        self.created = []
+        # list of (record, values, report) whose errors might depend on the
+        # lines in other sheets
+        self.pending = []
 
     def process_rows(self):
         self.load_objects()
@@ -558,14 +590,18 @@ class SheetImporter(BaseImporter):
             return
         values = self.get_values(
             RowData(self.blank, row.values, self.converters), report)
-        if not report.errors:
-            self.check_record(self.blank, values, report)
+        is_pending = not report.errors and self.check_record(
+            self.blank, values, report, skip=self.table_fields)
         if report.errors:
             return
+        if api.is_at_content(self.blank):
+            values = encode(values)
         obj = api.create(self.import_type.get_container(),
                          self.portal_type, **values)
         self.check_stored(self.get_row(obj), report)
-        self.check_object(obj, report)
+        self.created.append((obj, report))
+        if is_pending:
+            self.pending.append((obj, values, report))
         self.processed.add(api.get_uid(obj))
         self.remember(obj)
 
@@ -575,18 +611,39 @@ class SheetImporter(BaseImporter):
         data = self.get_row(obj, row.values)
         if not report.name:
             report.name = to_text(data.get_cell(self.match_field))
+        if not to_text(row.values.get(UID_COLUMN)):
+            self.discard_keys(data, [self.match_field])
         values = self.get_values(data, report)
-        if values and not report.errors:
-            self.check_record(obj, values, report)
+        is_pending = values and not report.errors and self.check_record(
+            obj, values, report, skip=self.table_fields)
         if report.errors or not values:
             return
         report.action = ACTION_UPDATE
-        for name, value in values.items():
-            api.edit(obj, **{name: value})
+        if is_pending:
+            self.pending.append((obj, values, report))
+        self.edit(obj, values)
         self.check_stored(self.get_row(obj), report)
-        self.check_object(obj, report, fields=values)
         self.notify_modified(obj)
         self.remember(obj)
+
+    def finish(self):
+        """Validates the records once their tables have been stored
+        """
+        for obj, report in self.created:
+            with self.collect_errors(report):
+                self.check_object(obj, report)
+        for obj, values, report in self.pending:
+            with self.collect_errors(report):
+                self.check_record(obj, values, report)
+
+    def check_object(self, obj, report):
+        """Reports the validation errors of a new record
+        """
+        fields = api.get_fields(obj)
+        for name, error in (api.validate(obj) or {}).items():
+            # the errors of the rules between fields have the name of the
+            # schema, which means nothing to the user
+            report.add_error(t(error), field=name if name in fields else None)
 
 
 class TableImporter(BaseImporter):
@@ -603,7 +660,6 @@ class TableImporter(BaseImporter):
         self.key = (table.portal_type, table.field_name)
         self.table_field = table.get_table_field(self.resolver)
         self.table_lines = self.resolver.get_table_lines(table)
-        self.fields = table.get_fields()
         # changes by UID of the record
         self.changes = OrderedDict()
 
@@ -680,6 +736,7 @@ class TableImporter(BaseImporter):
         else:
             line = changes.table[index]
             data = self.get_row(obj, line, row.values)
+            self.discard_keys(data, self.table.key_columns)
 
         values = self.get_values(data, report)
         if report.errors or not values:
@@ -730,9 +787,8 @@ class TableImporter(BaseImporter):
                           form=self.table.get_form(obj, lines))
         if report.errors:
             return
-        api.edit(obj, **{field_name: lines})
+        self.edit(obj, {field_name: lines})
         self.check_table(changes)
-        self.check_object(obj, report, fields=())
         self.notify_modified(obj)
         self.resolver.update(obj)
 
@@ -761,12 +817,3 @@ class TableChanges(object):
         # list of (position, report) of the modified lines
         self.lines = []
         self.has_errors = False
-
-
-def get_message(exc):
-    """Returns the message of the exception
-    """
-    if isinstance(exc, UnicodeError):
-        # the first arguments are not a message
-        return api.safe_unicode(exc.reason)
-    return u" ".join(map(api.safe_unicode, map(to_text, exc.args)))

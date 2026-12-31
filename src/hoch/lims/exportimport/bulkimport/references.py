@@ -10,7 +10,7 @@ from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.interfaces import IReferenceResolver
 from hoch.lims.exportimport.bulkimport.utils import get_field_value
 from hoch.lims.exportimport.bulkimport.lines import TableLines
-from senaite.core.i18n import translate as t
+from hoch.lims.exportimport.bulkimport.utils import translate as t
 from zope.component import getAdapters
 from zope.component import queryAdapter
 from zope.interface import implementer

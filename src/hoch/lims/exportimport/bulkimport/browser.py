@@ -92,7 +92,7 @@ class BulkImportTemplateView(BrowserView):
 
     @readonly_transaction
     def __call__(self):
-        name = self.request.form.get("portal_type", "")
+        name = api.safe_unicode(self.request.form.get("portal_type", ""))
         with_data = bool(self.request.form.get("with_data"))
         with_tables = bool(self.request.form.get("with_tables"))
         resolver = ReferenceResolver(self.context)

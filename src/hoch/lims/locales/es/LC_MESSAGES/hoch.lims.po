@@ -1472,3 +1472,11 @@ msgstr "'${name}' no tiene ninguna línea con los mismos valores (${columns})"
 #. Default: "The formula has no value, open the file in a spreadsheet application and save it"
 msgid "bulkimport_error_formula"
 msgstr "La fórmula no tiene un valor, abra el archivo en una aplicación de hojas de cálculo y guárdelo"
+
+#. Default: "The value cannot contain line breaks"
+msgid "bulkimport_error_single_line"
+msgstr "El valor no puede contener saltos de línea"
+
+#. Default: "The value is not valid or contains characters that are not supported"
+msgid "bulkimport_error_characters"
+msgstr "El valor no es válido o contiene caracteres que no se admiten"

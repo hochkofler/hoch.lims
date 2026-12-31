@@ -10,8 +10,11 @@ from hoch.lims.exportimport.bulkimport.converters import ReferenceConverter
 from hoch.lims.exportimport.bulkimport.converters import to_key
 from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.converters import to_texts
+from hoch.lims.exportimport.bulkimport.interfaces import IFieldConverter
+from hoch.lims.exportimport.bulkimport.utils import decode
 from hoch.lims.exportimport.bulkimport.utils import get_field_value
-from senaite.core.i18n import translate as t
+from hoch.lims.exportimport.bulkimport.utils import translate as t
+from zope.component import queryMultiAdapter
 
 
 class Column(object):
@@ -22,6 +25,8 @@ class Column(object):
         self.name = name
 
     def get_value(self, row):
+        if self.name not in row.converters:
+            raise KeyError(u"There is no column '{}'".format(self.name))
         return row.get_value(self.name)
 
 
@@ -105,7 +110,13 @@ class Link(object):
     def get_value(self, resolver, uid, source, name):
         """Returns the value of the source to fill a column with
         """
-        return get_field_value(source, name)
+        value = get_field_value(source, name)
+        converter = queryMultiAdapter(
+            (api.get_fields(source)[name], resolver), IFieldConverter)
+        if converter is None or isinstance(converter, ReferenceConverter):
+            # there is no better name for a record than its UID
+            return value
+        return converter.to_cell(source, value)
 
 
 class LineLink(Link):
@@ -152,11 +163,12 @@ class LineLink(Link):
         # two are enough to know that there is more than one
         found = list(islice(found, 2))
         if len(found) == 1:
-            return found[0]
+            uid, line = found[0]
+            # functions that fill a column can combine it with other texts
+            return uid, decode(line)
         mapping = {
             "name": name,
-            "columns": u", ".join(api.safe_unicode(item[0])
-                                  for item in lines)}
+            "columns": u", ".join(map(api.safe_unicode, self.lines))}
         if found:
             raise ValueError(t(_(
                 u"bulkimport_error_link_line_ambiguous",
