@@ -1428,3 +1428,31 @@ msgstr "Solo se muestran las primeras filas. El informe las contiene todas."
 #. Default: "With the existing records"
 msgid "bulkimport_with_data"
 msgstr "Con los registros existentes"
+
+#. Default: "The table has more than one line with this value"
+msgid "bulkimport_error_line_ambiguous"
+msgstr "La tabla tiene más de una línea con este valor"
+
+#. Default: "Some lines of the table are not accepted"
+msgid "bulkimport_error_lines_not_stored"
+msgstr "Algunas líneas de la tabla no se aceptan"
+
+#. Default: "There is more than one record to link, please give one"
+msgid "bulkimport_error_link_ambiguous"
+msgstr "Hay más de un registro para vincular, indique uno"
+
+#. Default: "'${name}' cannot be linked, because it does not fulfil the conditions (${fields})"
+msgid "bulkimport_error_link_conditions"
+msgstr "'${name}' no se puede vincular porque no cumple las condiciones (${fields})"
+
+#. Default: "Identifies the line, do not change"
+msgid "bulkimport_hint_key"
+msgstr "Identifica la línea, no cambiar"
+
+#. Default: "Fills other columns, is not stored"
+msgid "bulkimport_hint_link"
+msgstr "Completa otras columnas, no se guarda"
+
+#. Default: "Code, title or UID of the record"
+msgid "bulkimport_hint_record"
+msgstr "Código, título o UID del registro"

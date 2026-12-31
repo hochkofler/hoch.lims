@@ -71,6 +71,13 @@
       factory=".pharma.PharmaceuticalProducts"
       />
 
+  <!-- Supported tables: named adapters that provide IBulkImportTable. None
+       is registered yet, see README.md -->
+
+  <!-- Fields that contain a table -->
+  <adapter factory=".tables.DXTableField"/>
+  <adapter factory=".tables.ATTableField"/>
+
   <!-- Field converters -->
   <adapter factory=".converters.ATBooleanConverter"/>
   <adapter factory=".converters.DXBooleanConverter"/>

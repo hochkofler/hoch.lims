@@ -2,8 +2,11 @@
 
 from bika.lims import api
 from hoch.lims import messageFactory as _
+from hoch.lims.exportimport.bulkimport.converters import to_texts
+from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportTable
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.interfaces import IReferenceResolver
+from hoch.lims.exportimport.bulkimport.utils import get_field_value
 from senaite.core.i18n import translate as t
 from zope.component import queryAdapter
 from zope.interface import implementer
@@ -21,11 +24,18 @@ class ReferenceResolver(object):
         self.context = context
         self._names = {}
         self._uids = {}
+        # portal type -> field name -> text -> UIDs
+        self._indexes = {}
 
     def get_import_type(self, portal_type):
         """Returns the bulk import type of the portal type, if any
         """
         return queryAdapter(self.context, IBulkImportType, name=portal_type)
+
+    def get_table(self, name):
+        """Returns the bulk import table with the name, if any
+        """
+        return queryAdapter(self.context, IBulkImportTable, name=name)
 
     def get_names(self, portal_type):
         """Returns a mapping of name -> set of UIDs for the portal type
@@ -71,6 +81,7 @@ class ReferenceResolver(object):
         """Refreshes the names of an object that was created or modified
         """
         portal_type = api.get_portal_type(obj)
+        self._indexes.pop(portal_type, None)
         if portal_type in self._names:
             self.add(portal_type, obj)
 
@@ -97,14 +108,71 @@ class ReferenceResolver(object):
             uids.update(self.get_names(portal_type).get(name, ()))
         return uids
 
-    def resolve(self, name, portal_types):
+    def get_index(self, portal_type, field_name):
+        """Returns a mapping of text -> set of UIDs with this field value
+        """
+        indexes = self._indexes.setdefault(portal_type, {})
+        if field_name not in indexes:
+            index = indexes[field_name] = {}
+            for obj in map(api.get_object, self.get_items(portal_type)):
+                for text in to_texts(get_field_value(obj, field_name)):
+                    index.setdefault(text, set()).add(api.get_uid(obj))
+        return indexes[field_name]
+
+    def find_by_conditions(self, portal_types, conditions):
+        """Returns the UIDs of the objects that fulfil all the conditions
+
+        :param conditions: list of (field name, texts). At least one of the
+            texts must be a value of the field
+        """
+        found = set()
+        for portal_type in portal_types:
+            matches = []
+            for field_name, texts in conditions:
+                index = self.get_index(portal_type, field_name)
+                matches.append(set().union(
+                    *[index.get(text, ()) for text in texts]))
+            if matches:
+                found.update(set.intersection(*matches))
+        return found
+
+    def resolve_conditions(self, portal_types, conditions):
+        """Returns the UID of the only object that fulfils the conditions
+
+        :returns: UID, or None if there is no such object
+        :raises ValueError: when there is more than one
+        """
+        uids = self.find_by_conditions(portal_types, conditions)
+        if len(uids) > 1:
+            raise ValueError(t(_(
+                u"bulkimport_error_link_ambiguous",
+                default=u"There is more than one record to link, "
+                        u"please give one")))
+        return uids.pop() if uids else None
+
+    def resolve(self, name, portal_types, conditions=()):
         """Returns the UID of the object with the given UID, code or title
 
+        :param conditions: conditions the object has to fulfil, see
+            `find_by_conditions`
         :raises ValueError: when there is not exactly one such object
         """
         uids = self.find(name, portal_types)
         if not uids and self._uids.get(name, (None, ))[0] in portal_types:
             uids = set([str(name)])
+        if uids and conditions:
+            uids = uids & self.find_by_conditions(portal_types, conditions)
+            if not uids:
+                raise ValueError(t(_(
+                    u"bulkimport_error_link_conditions",
+                    default=u"'${name}' cannot be linked, because it does "
+                            u"not fulfil the conditions (${fields})",
+                    mapping={
+                        "name": name,
+                        "fields": u", ".join(
+                            api.safe_unicode(item[0])
+                            for item in conditions),
+                    })))
         if len(uids) == 1:
             return uids.pop()
         if uids:

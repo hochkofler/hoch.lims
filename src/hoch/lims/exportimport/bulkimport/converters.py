@@ -55,6 +55,14 @@ def to_text(value):
     return value.replace(u"\r\n", u"\n").strip()
 
 
+def to_texts(value):
+    """Returns the set of texts of a value, that might be a list
+    """
+    if not isinstance(value, (list, tuple, set)):
+        value = [value]
+    return set(filter(None, map(to_text, value)))
+
+
 def to_lines(cell):
     """Splits the value of a cell with several values, one per line
     """

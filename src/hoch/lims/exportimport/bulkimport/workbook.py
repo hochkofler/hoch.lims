@@ -6,9 +6,10 @@ from collections import OrderedDict
 import six
 from bika.lims import api
 from hoch.lims import messageFactory as _
+from hoch.lims.exportimport.bulkimport import RECORD_COLUMN
 from hoch.lims.exportimport.bulkimport import UID_COLUMN
 from hoch.lims.exportimport.bulkimport.converters import to_text
-from hoch.lims.exportimport.bulkimport.types import get_raw_value
+from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from openpyxl import load_workbook
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
@@ -104,37 +105,96 @@ def create_template(import_type, resolver, with_data=False):
     fields = import_type.get_fields()
     converters = import_type.get_converters(resolver)
 
-    workbook = Workbook()
-    worksheet = workbook.active
-    worksheet.title = import_type.portal_type
-    worksheet.freeze_panes = worksheet.cell(row=HEADER_ROWS + 1, column=1)
-
-    columns = [UID_COLUMN] + list(converters)
-    titles = [u"UID"]
-    hints = [t(_(u"bulkimport_hint_uid",
-                 default=u"Only for existing records, do not change"))]
+    header = [(UID_COLUMN, u"UID", t(_(
+        u"bulkimport_hint_uid",
+        default=u"Only for existing records, do not change")))]
     for name in converters:
-        titles.append(get_field_title(fields[name]))
         required = getattr(fields[name], "required", False)
-        hints.append(t(_(u"bulkimport_hint_required", default=u"Required"))
-                     if required else u"")
+        header.append((name, get_field_title(fields[name]),
+                       get_required_hint(required)))
 
-    write_row(worksheet, 1, columns)
-    write_row(worksheet, 2, titles)
-    write_row(worksheet, 3, hints)
-    set_widths(worksheet, len(columns))
-    for number in range(1, HEADER_ROWS + 1):
-        for cell in worksheet[number]:
-            cell.font = Font(bold=number == 1, italic=number > 1)
+    header.extend(get_link_header(import_type.links, converters))
 
-    objects = import_type.get_objects() if with_data else []
-    for number, obj in enumerate(objects, start=HEADER_ROWS + 1):
+    rows = []
+    for obj in import_type.get_objects() if with_data else []:
         values = [obj.UID()]
         for name, converter in converters.items():
             value = get_raw_value(obj, fields[name])
             values.append(converter.to_cell(obj, value))
-        write_row(worksheet, number, values)
+        rows.append(values)
 
+    return create_sheet(import_type.portal_type, header, rows)
+
+
+def create_table_template(name, table, resolver, with_data=False):
+    """Creates the workbook to add or update the lines of a table
+
+    :param name: name of the sheet
+    :param with_data: whether to add the existing lines
+    :returns: content of the xlsx file
+    """
+    table_field = table.get_table_field(resolver)
+    converters = table.get_converters(resolver)
+
+    header = [(RECORD_COLUMN, t(_(u"bulkimport_record", default=u"Record")),
+               t(_(u"bulkimport_hint_record",
+                   default=u"Code, title or UID of the record")))]
+    for column in converters:
+        if column in table.key_columns:
+            hint = t(_(u"bulkimport_hint_key",
+                       default=u"Identifies the line, do not change"))
+        else:
+            hint = get_required_hint(table_field.is_required(column))
+        header.append((column, t(table_field.get_title(column)), hint))
+
+    header.extend(get_link_header(table.links, converters))
+
+    rows = []
+    portal_types = (table.portal_type, )
+    items = resolver.get_items(table.portal_type) if with_data else []
+    for obj in map(api.get_object, items):
+        record = resolver.get_name(api.get_uid(obj), portal_types)
+        for line in table_field.get_lines(obj):
+            rows.append([record] + [
+                converter.to_cell(obj, line.get(column))
+                for column, converter in converters.items()])
+
+    return create_sheet(name, header, rows)
+
+
+def get_link_header(links, converters):
+    """Returns the header of the columns that are only used to fill others
+    """
+    hint = t(_(u"bulkimport_hint_link",
+               default=u"Fills other columns, is not stored"))
+    return [(link.column, t(link.title or link.column), hint)
+            for link in links if link.column not in converters]
+
+
+def get_required_hint(required):
+    if not required:
+        return u""
+    return t(_(u"bulkimport_hint_required", default=u"Required"))
+
+
+def create_sheet(name, header, rows):
+    """Creates a workbook with a single sheet
+
+    :param header: list of (column name, title, hint)
+    :param rows: list with the values of each row
+    :returns: content of the xlsx file
+    """
+    workbook = Workbook()
+    worksheet = workbook.active
+    worksheet.title = name
+    worksheet.freeze_panes = worksheet.cell(row=HEADER_ROWS + 1, column=1)
+    set_widths(worksheet, len(header))
+    for number, values in enumerate(zip(*header), start=1):
+        write_row(worksheet, number, values)
+        for cell in worksheet[number]:
+            cell.font = Font(bold=number == 1, italic=number > 1)
+    for number, values in enumerate(rows, start=HEADER_ROWS + 1):
+        write_row(worksheet, number, values)
     return save_workbook(workbook)
 
 

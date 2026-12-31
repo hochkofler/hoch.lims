@@ -52,8 +52,71 @@ Register a named adapter of the portal. The name is the portal type:
 
 The columns are the fields of the edit form that have a converter.
 
+## Support tables
+
+A table is a field with a list of records, like the interim fields of a
+calculation. It does not matter whether this is an Archetypes `RecordsField` or
+a Dexterity `DataGridField`. Each table has its own sheet, with one line per
+row. The column `record` contains the code, title or UID of the record.
+
+Lines are added or updated, depending on the operation selected in the form.
+Lines that are not in the sheet are kept, they are never removed. The key
+columns identify a line, so their value cannot be changed.
+
+Only what is particular of the table has to be declared:
+
+    class ProfileServices(BulkImportTable):
+        portal_type = "AnalysisProfile"
+        field_name = "services"
+        key_columns = ("uid", )
+        links = (Link("uid", ["AnalysisService"]), )
+
+    <adapter
+        name="Profile services"
+        for="Products.CMFPlone.interfaces.IPloneSiteRoot"
+        factory=".tables.ProfileServices"
+        />
+
+The name of the adapter is the name of the sheet, with 31 characters at most.
+See `tests/test_bulkimport_tables.py` for more examples.
+
+Some validators of Archetypes fields read the values from the request. Override
+`get_form` if the widget of the field submits them in its own way, like the one
+of the specification ranges does. They are not validated otherwise.
+
+## Links between records
+
+Both types and tables can declare links. A link describes a column that refers
+to another record, the conditions this record has to fulfil and the columns
+that are filled from it:
+
+    links = (
+        Link("Method", ["Method"],
+             conditions={"title": Column("ProtocolID")},
+             fill={"Unit": "unit"}),
+    )
+
+* The condition is fulfilled if the field of the linked record has a value in
+  common with a `Column` of the same row, with a `RecordField` of the record
+  that contains the table or with a fixed `Value`.
+* Conditions also tell apart records with the same name.
+* New rows without a value for the column are linked to the only record that
+  fulfils all the conditions. It is an error if there are several.
+* The columns are filled when the link is set or changed, unless they have a
+  value in the sheet. Empty values of the linked record are not copied. The
+  preview displays the filled values.
+* A column that does not exist in the record is not stored, and only fills the
+  others: `Link("template", ["AnalysisService"], fill={"Unit": "Unit"})`.
+* `value` is the field to store instead of the UID, e.g. the keyword.
+* The links are resolved in the given order, so a link can fill the column of
+  the next one.
+
+`defaults` contains the cells of the new rows without a value in the sheet.
+
+The sheets are processed in the order of their links, so a workbook can contain
+new records together with others that refer to them.
+
 ## Support further fields
 
 Register a multi adapter of the field and `IReferenceResolver` that provides
-`IFieldConverter`. See `converters.py` for examples. Fields that contain
-records, such as the interim fields, are not supported yet.
+`IFieldConverter`. See `converters.py` for examples.
