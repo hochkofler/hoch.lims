@@ -292,6 +292,31 @@ class TestBulkImportTables(BulkImportTablesTestCase):
             (ph["keyword"], ph["min_operator"], ph["rangecomment"]))
         self.assertEqual(self.ph.UID(), ph["uid"])
 
+    def test_services_with_special_characters_in_the_keyword(self):
+        # the form does not allow them, but the setup data import does
+        self.ph.getField("Keyword").set(self.ph, "TAMAÑO")
+        self.ph.reindexObject()
+        transaction.commit()
+        # catalogs with unicode values cannot be searched by encoded ones
+        catalog = api.get_tool("senaite_catalog_setup")
+        index = catalog._catalog.getIndex("getKeyword")
+        rid = catalog.getrid(api.get_path(self.ph))
+        index.unindex_object(rid)
+        index.insertForwardIndexEntry(u"TAMAÑO", rid)
+        index._unindex[rid] = u"TAMAÑO"
+        self.assertRaises(UnicodeDecodeError, catalog, getKeyword="TAMAÑO")
+        transaction.commit()
+        report = self.apply(self.make(
+            "Specification ranges",
+            {"record": "Spec", "keyword": u"TAMAÑO", "min": 6}))
+        self.assertActions(report, "create")
+        line = self.get_ranges()[1]
+        self.assertEqual("TAMAÑO", line["keyword"])
+        self.assertEqual(self.ph.UID(), line["uid"])
+        self.assertActions(self.preview(self.make(
+            "Specification ranges",
+            {"record": "Spec", "keyword": u"TAMAÑO", "min": 6})), "unchanged")
+
     def test_lines_of_new_records(self):
         self.register(IBulkImportType, "AnalysisSpec", Specs)
         # the order of the sheets does not matter
@@ -697,7 +722,7 @@ class TestBulkImportTableViews(BulkImportTablesTestCase):
         control.value = ["Profile services"]
         form.submit()
         self.assertIn(
-            '"Profile services.xlsx"',
+            "Profile%20services.xlsx",
             browser.headers["Content-Disposition"])
         sheet = read_workbook(browser.contents)[0]
         self.assertEqual("Profile services", sheet.name)

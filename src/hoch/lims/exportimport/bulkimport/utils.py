@@ -4,6 +4,7 @@ from contextlib import contextmanager
 
 import six
 from bika.lims import api
+from Products.Archetypes.interfaces.field import ITextField
 from senaite.core.i18n import translate as t
 
 
@@ -40,7 +41,10 @@ def get_validation_message(exc):
         if messages:
             return u", ".join(messages)
     doc = getattr(exc, "doc", None)
-    return api.safe_unicode(t(doc()) if doc else type(exc).__name__)
+    if doc:
+        return api.safe_unicode(t(doc()))
+    # rules that are defined by a function give the message themselves
+    return api.safe_unicode(t(contained) if contained else type(exc).__name__)
 
 
 @contextmanager
@@ -71,6 +75,9 @@ def get_raw_value(obj, field):
         return field.get_raw(obj)
     if hasattr(field, "relationship") and hasattr(field, "getRaw"):
         return field.getRaw(obj)
+    if ITextField.providedBy(field):
+        # the getter converts the text to HTML, e.g. `<` to `&lt;`
+        return field.getRaw(obj)
     return field.get(obj)
 
 
@@ -79,6 +86,6 @@ def get_field_value(obj, name):
     """
     fields = api.get_fields(obj)
     if name not in fields:
-        raise KeyError("{} has no field '{}'".format(
+        raise KeyError(u"{} has no field '{}'".format(
             api.get_portal_type(obj), name))
     return get_raw_value(obj, fields[name])

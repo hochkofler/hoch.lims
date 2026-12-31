@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+import re
+import zipfile
 from collections import namedtuple
 from collections import OrderedDict
 
@@ -8,11 +10,12 @@ from bika.lims import api
 from hoch.lims import messageFactory as _
 from hoch.lims.exportimport.bulkimport import RECORD_COLUMN
 from hoch.lims.exportimport.bulkimport import UID_COLUMN
+from hoch.lims.exportimport.bulkimport.converters import \
+    ILLEGAL_CHARACTERS
 from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from openpyxl import load_workbook
 from openpyxl import Workbook
-from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
 from senaite.core.i18n import translate as t
@@ -20,6 +23,11 @@ from senaite.core.i18n import translate as t
 # The first row contains the names of the fields, followed by two rows with
 # information for the user. This is also the layout of the setup data sheets.
 HEADER_ROWS = 3
+
+FORMULA_REGEX = re.compile(r"<(\w+:)?f[ />]")
+
+# Maximum number of characters of a cell
+MAX_LENGTH = 32767
 
 XLSX_MIMETYPE = \
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -35,11 +43,25 @@ def read_workbook(data):
     :returns: list of `Sheet`, with the cells that are not empty by column
     """
     workbook = load_workbook(six.BytesIO(data), data_only=True)
-    return map(read_sheet, workbook.worksheets)
+    if not has_formulas(data):
+        return map(read_sheet, workbook.worksheets)
+    formulas = load_workbook(six.BytesIO(data))
+    return map(read_sheet, workbook.worksheets, formulas.worksheets)
 
 
-def read_sheet(worksheet):
+def has_formulas(data):
+    """Returns whether there are formulas in any sheet of the workbook
+    """
+    archive = zipfile.ZipFile(six.BytesIO(data))
+    return any(
+        FORMULA_REGEX.search(archive.read(name)) for name in archive.namelist()
+        if name.startswith("xl/worksheets/") and name.endswith(".xml"))
+
+
+def read_sheet(worksheet, formulas=None):
     """Reads the columns and rows of a worksheet
+
+    :param formulas: the same worksheet with the formulas instead of values
     """
     columns = []
     rows = []
@@ -51,14 +73,21 @@ def read_sheet(worksheet):
             continue
         row = Row(number, OrderedDict(), [])
         for index, cell in enumerate(cells):
-            if to_text(cell.value) == u"":
-                continue
             column = columns[index]
+            if to_text(cell.value) == u"":
+                if formulas and formulas.cell(
+                        row=number, column=index + 1).data_type == "f":
+                    # the file was not saved by a spreadsheet application
+                    row.errors.append(u"{}: {}".format(column, t(_(
+                        u"bulkimport_error_formula",
+                        default=u"The formula has no value, open the file in "
+                                u"a spreadsheet application and save it"))))
+                continue
             if cell.data_type == "e":
                 row.errors.append(u"{}: {}".format(
                     column, to_text(cell.value)))
             row.values[column] = cell.value
-        if row.values:
+        if row.values or row.errors:
             rows.append(row)
     return Sheet(worksheet.title, columns, rows)
 
@@ -69,7 +98,11 @@ def write_row(worksheet, number, values):
     for index, value in enumerate(values, start=1):
         cell = worksheet.cell(row=number, column=index)
         if isinstance(value, six.string_types):
-            value = ILLEGAL_CHARACTERS_RE.sub(u"", api.safe_unicode(value))
+            value = ILLEGAL_CHARACTERS.sub(u"", api.safe_unicode(value))
+            if len(value) > MAX_LENGTH:
+                # an empty cell does not change the record, but a text that is
+                # cut off would replace the whole one
+                continue
             cell.set_explicit_value(value, "s")
             # keep codes like 0012 as they are when the user edits them
             cell.number_format = "@"

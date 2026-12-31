@@ -7,6 +7,7 @@ from bika.lims import api
 from hoch.lims import messageFactory as _
 from hoch.lims.exportimport.bulkimport.converters import ATReferenceConverter
 from hoch.lims.exportimport.bulkimport.converters import ReferenceConverter
+from hoch.lims.exportimport.bulkimport.converters import to_key
 from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.converters import to_texts
 from hoch.lims.exportimport.bulkimport.utils import get_field_value
@@ -333,7 +334,7 @@ class LinkResolver(object):
         if name in self.columns:
             found = self.find(self.columns[name], row)
             row.cells[name] = found[0] if found else None
-        return to_text(self.converters[name].to_cell(
+        return to_key(self.converters[name].to_cell(
             row.context, row.get_value(name)))
 
     def get_conditions(self, conditions, row):
@@ -351,7 +352,8 @@ class LinkResolver(object):
             return
         for name, source in link.fill.items():
             if name not in self.converters and name not in self.columns:
-                raise KeyError("There is no column '{}' to fill".format(name))
+                raise KeyError(
+                    u"There is no column '{}' to fill".format(name))
             if name in row.cells:
                 continue
             if callable(source):

@@ -2,6 +2,8 @@
 
 from bika.lims import api
 from hoch.lims import messageFactory as _
+from hoch.lims.exportimport.bulkimport.converters import to_key
+from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.converters import to_texts
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportTable
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
@@ -36,12 +38,14 @@ class ReferenceResolver(object):
     def get_import_type(self, portal_type):
         """Returns the bulk import type of the portal type, if any
         """
-        return queryAdapter(self.context, IBulkImportType, name=portal_type)
+        return queryAdapter(self.context, IBulkImportType,
+                            name=api.safe_unicode(portal_type))
 
     def get_table(self, name):
         """Returns the bulk import table with the name, if any
         """
-        return queryAdapter(self.context, IBulkImportTable, name=name)
+        return queryAdapter(self.context, IBulkImportTable,
+                            name=api.safe_unicode(name))
 
     def get_tables(self, portal_type):
         """Returns a list of (name, bulk import table) of the portal type
@@ -87,15 +91,16 @@ class ReferenceResolver(object):
         if import_type:
             names = import_type.get_names(brain_or_object)
         else:
-            names = [api.safe_unicode(api.get_title(brain_or_object)).strip()]
+            names = [api.get_title(brain_or_object)]
         uid = api.get_uid(brain_or_object)
-        names = [name for name in names if name]
-        for name in self.discard(portal_type, brain_or_object):
-            if name not in names:
-                self._former_names.setdefault(name, set()).add(uid)
+        names = filter(None, map(to_text, names))
+        keys = map(to_key, names)
+        for key in map(to_key, self.discard(portal_type, brain_or_object)):
+            if key not in keys:
+                self._former_names.setdefault(key, set()).add(uid)
         self._uids[uid] = (portal_type, names)
-        for name in names:
-            self._names[portal_type].setdefault(name, set()).add(uid)
+        for key in keys:
+            self._names[portal_type].setdefault(key, set()).add(uid)
 
     def discard(self, portal_type, brain_or_object):
         """Forgets the names of the object
@@ -105,7 +110,7 @@ class ReferenceResolver(object):
         uid = api.get_uid(brain_or_object)
         portal_type, names = self._uids.pop(uid, (portal_type, []))
         for name in names:
-            self._names[portal_type].get(name, set()).discard(uid)
+            self._names[portal_type].get(to_key(name), set()).discard(uid)
         return names
 
     def update(self, obj):
@@ -137,9 +142,10 @@ class ReferenceResolver(object):
     def find(self, name, portal_types):
         """Returns the UIDs of the objects with the given name
         """
+        key = to_key(name)
         uids = set()
         for portal_type in portal_types:
-            uids.update(self.get_names(portal_type).get(name, ()))
+            uids.update(self.get_names(portal_type).get(key, ()))
         return uids
 
     def find_former(self, name, portal_types):
@@ -148,7 +154,7 @@ class ReferenceResolver(object):
         Other sheets of the workbook might still refer to a record by the name
         it had when the workbook was downloaded.
         """
-        return set(uid for uid in self._former_names.get(name, ())
+        return set(uid for uid in self._former_names.get(to_key(name), ())
                    if self._uids[uid][0] in portal_types)
 
     def get_index(self, portal_type, field_name):

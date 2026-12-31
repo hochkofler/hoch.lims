@@ -2,6 +2,7 @@
 
 import json
 import re
+import unicodedata
 from collections import OrderedDict
 from datetime import datetime
 from datetime import timedelta
@@ -15,6 +16,8 @@ from hoch.lims.exportimport.bulkimport import converters
 from hoch.lims.exportimport.bulkimport.importer import BulkImporter
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
 from hoch.lims.exportimport.bulkimport.references import ReferenceResolver
+from hoch.lims.exportimport.bulkimport.types import BulkImportType
+from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from hoch.lims.exportimport.bulkimport.workbook import create_report
 from hoch.lims.exportimport.bulkimport.workbook import create_template
 from hoch.lims.exportimport.bulkimport.workbook import read_workbook
@@ -27,9 +30,11 @@ from plone.app.testing import FunctionalTesting
 from plone.app.testing import PloneSandboxLayer
 from plone.app.testing import setRoles
 from plone.app.testing import TEST_USER_ID
+from Products.CMFPlone.interfaces import IPloneSiteRoot
 from senaite.core.api.snapshot import get_snapshot_count
 from senaite.core.interfaces import IAjaxEditForm
 from zope.component import getAdapter
+from zope.component import getGlobalSiteManager
 from zope.component import getMultiAdapter
 
 
@@ -134,8 +139,14 @@ class BulkImportTestCase(SimpleTestCase):
             worksheet.append([])
             for index, record in enumerate(records):
                 for column, name in enumerate(columns):
-                    worksheet.cell(row=index + 4, column=column + 1,
-                                   value=record.get(name))
+                    value = record.get(name)
+                    cell = worksheet.cell(row=index + 4, column=column + 1)
+                    if isinstance(value, six.string_types) and \
+                            value.startswith("="):
+                        # a text, not a formula
+                        cell.set_explicit_value(value)
+                        continue
+                    cell.value = value
         return save_workbook(workbook)
 
     def apply(self, data, **kw):
@@ -352,6 +363,99 @@ class TestBulkImport(BulkImportTestCase):
         self.assertEqual(
             u"Tamaño (2) nuevo", api.safe_unicode(instrument.Title()))
 
+    def test_values_are_validated_together(self):
+        # each limit is only valid together with the others
+        limits = ("LowerDetectionLimit", "LowerLimitOfQuantification",
+                  "UpperLimitOfQuantification", "UpperDetectionLimit")
+
+        def apply_limits(*values, **record):
+            record.update(dict(zip(limits, values)))
+            return self.apply(self.make("AnalysisService", record))
+
+        report = apply_limits(1, 2, 10, 20, Keyword="NEW", title="New",
+                              Category=u"Química")
+        self.assertActions(report, "create")
+        service = self.get("AnalysisService", "New")
+        # all of them are above or below the stored ones
+        for values in ((30, 40, 50, 60), (0.1, 0.2, 0.3, 0.4)):
+            report = apply_limits(*values, Keyword="NEW")
+            self.assertActions(report, "update")
+            self.assertEqual(list(values), [
+                float(service.getField(name).get(service))
+                for name in limits])
+
+    def test_values_are_validated_with_the_stored_ones(self):
+        self.assertActions(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "LowerDetectionLimit": 1,
+            "LowerLimitOfQuantification": 2})), "update")
+        # the validator belongs to the field that does not change
+        report = self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "LowerLimitOfQuantification": 0.5}))
+        self.assertError(report, "LowerDetectionLimit: ")
+        report = self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "LowerDetectionLimit": 3}))
+        self.assertError(report, "LowerDetectionLimit: ")
+
+    def test_limits_are_numbers(self):
+        for name in ("LowerDetectionLimit", "LowerLimitOfQuantification",
+                     "UpperLimitOfQuantification", "UpperDetectionLimit"):
+            self.assertError(self.apply(self.make("AnalysisService", {
+                "Keyword": "PH", name: u"Ñ < 5"})),
+                u"{}: 'Ñ < 5' is not a number".format(name))
+        self.assertActions(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "LowerDetectionLimit": "0.0010",
+            "LowerLimitOfQuantification": "0.0100"})), "update")
+        service = self.get("AnalysisService", "pH")
+        field = service.getField("LowerDetectionLimit")
+        self.assertEqual("0.0010", field.get(service))
+
+    def test_values_the_validators_read_from_the_form(self):
+        row = {"Keyword": "PH", "DefaultResult": "abc"}
+        self.assertError(self.apply(
+            self.make("AnalysisService", row)), "DefaultResult: ")
+        self.assertActions(self.apply(self.make("AnalysisService", dict(
+            row, ResultType="string"))), "update")
+        # the default result does not fit to the new type
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "ResultType": "numeric"})), "DefaultResult: ")
+        self.assertNotIn("DefaultResult", self.request.form)
+
+    def test_errors_of_other_fields_do_not_prevent_the_update(self):
+        ph = self.get("AnalysisService", "pH")
+        ph.getField("LowerDetectionLimit").set(ph, "5")
+        ph.getField("LowerLimitOfQuantification").set(ph, "1")
+        transaction.commit()
+        self.assertActions(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "Price": 3})), "update")
+        # the error is reported as long as one of its fields changes
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "LowerDetectionLimit": 4})),
+            "LowerDetectionLimit: ")
+
+    def test_invariants_of_dexterity_types(self):
+        class Labels(BulkImportType):
+            portal_type = "Label"
+
+            def get_container(self):
+                return api.get_senaite_setup().labels
+
+        manager = getGlobalSiteManager()
+        required = (IPloneSiteRoot, )
+        manager.registerAdapter(Labels, required, IBulkImportType, "Label")
+        self.addCleanup(manager.unregisterAdapter,
+                        Labels, required, IBulkImportType, "Label")
+        report = self.apply(self.make(
+            "Label", {"title": u"Ñandú"}, {"title": u"Día"}))
+        self.assertActions(report, "create", "create")
+        label = self.get("Label", "Día")
+        # the type does not declare that the title is unique
+        self.assertActions(self.apply(self.make(
+            "Label", {"title": "Urgent"})), "create")
+        report = self.apply(self.make(
+            "Label", {"uid": label.UID(), "title": "Urgent"}))
+        self.assertError(report, "unique")
+        self.assertEqual(u"Día", api.safe_unicode(label.Title()))
+
     def test_invalid_references_and_options(self):
         self.assertError(self.apply(self.make("AnalysisService", {
             "Keyword": "VAL", "Category": "Nope"})), "'Nope' does not exist")
@@ -376,6 +480,192 @@ class TestBulkImport(BulkImportTestCase):
             self.assertEqual(count + 1, get_snapshot_count(obj))
             self.apply(data)
             self.assertEqual(count + 1, get_snapshot_count(obj))
+
+
+# Texts of several scripts and symbols, together with characters that have a
+# meaning in HTML, in formulas, in spreadsheets or in the queries of a catalog
+SPECIAL_TEXTS = (
+    u"ÁÉÍÓÚÜÑ áéíóúüñ ¿¡ºª",
+    u"µg/mL ± 0,5 °C ≤ ≥ ≠ × ÷ √ ∞ ‰ € ½ m² H₂O",
+    u"αβγδ Ω Σ – — … “comillas” «latinas» ‘simples’",
+    u"5 < 10 & 10 > 5 &amp; <b>x \"doble\" 'simple' \\ / | ; : # % $ @",
+    u"=1+1", u"+1", u"-1", u"@x", u"'1", u"_x0041_ {0} %s ${name} [VAL]",
+    u"(a) and not (b) or * ? ~ ^ ` { } [ ]",
+    u"Привет Ελληνικά 日本語 한국어 العربية עברית हिन्दी ไทย",
+    u"😀 🧪 𝛼 👩‍🔬",
+    u"n\u0303 e\u0301 a\u00a0b\u200bc\u2009d",
+)
+
+
+class TestBulkImportCharacters(BulkImportTestCase):
+    """Any character that can be written in a spreadsheet can be imported
+    """
+
+    def get_text_fields(self, portal_type):
+        """Returns the names of the fields that accept any text
+        """
+        resolver = ReferenceResolver(self.portal)
+        import_type = resolver.get_import_type(portal_type)
+        names = []
+        for name, converter in import_type.get_converters(resolver).items():
+            field = converter.field
+            is_text = isinstance(converter, (
+                converters.ATStringConverter, converters.ATTextConverter,
+                converters.DXTextLineConverter, converters.DXTextConverter))
+            if not is_text or isinstance(
+                    converter, converters.ATLinesConverter):
+                continue
+            if getattr(field, "vocabulary", None) or name in (
+                    # restricted by SENAITE to some characters
+                    "Keyword", "prefix",
+                    # numbers and other formats
+                    "LowerDetectionLimit", "LowerLimitOfQuantification",
+                    "UpperLimitOfQuantification", "UpperDetectionLimit",
+                    "DefaultResult", "min_volume"):
+                continue
+            names.append(name)
+        return names
+
+    def check_texts(self, portal_type, record, obj):
+        names = self.get_text_fields(portal_type)
+        self.assertGreater(len(names), 1, names)
+        fields = api.get_fields(obj)
+        resolver = ReferenceResolver(self.portal)
+        for text in SPECIAL_TEXTS:
+            values = dict((name, text) for name in names
+                          if name not in record)
+            data = self.make(portal_type, dict(values, **record))
+            report = self.apply(data)
+            self.assertActions(report, "update")
+            for name in values:
+                stored = get_raw_value(obj, fields[name])
+                self.assertEqual(
+                    text, api.safe_unicode(stored), (name, text, stored))
+            # neither the same file nor the exported one have changes
+            self.assertActions(self.preview(data), "unchanged")
+            template = create_template(
+                resolver.get_import_type(portal_type), resolver, True)
+            report = self.preview(template)
+            self.assertEqual(
+                set(["unchanged"]), set(row.action for row in report.rows),
+                [(row.changes, row.errors) for row in report.rows])
+
+    def test_services(self):
+        self.check_texts("AnalysisService", {"Keyword": "VAL"}, self.service)
+
+    def test_instruments(self):
+        self.check_texts("Instrument", {"AssetNumber": "0012"},
+                         self.get("Instrument", "Nexera"))
+
+    def test_sample_types(self):
+        self.check_texts("SampleType", {"prefix": "TAB"}, self.sampletype)
+
+    def test_products(self):
+        self.check_texts(
+            "PharmaceuticalProduct", {"code": "1001"}, self.product)
+
+    def test_authorizations(self):
+        self.check_texts(
+            "MarketingAuthorization", {"registration_number": "NN-1"},
+            self.product.getMarketingAuthorization())
+
+    def test_new_records_and_references(self):
+        # the names are also used to find the records
+        for index, text in enumerate(SPECIAL_TEXTS):
+            keyword = "NEW_{}".format(index)
+            report = self.apply(self.make_workbook(
+                ("SampleType", [{
+                    "title": text, "prefix": "P{}".format(index),
+                    "min_volume": "1 g", "retention_period": "1d"}]),
+                ("Instrument", [{
+                    "title": text, "AssetNumber": text,
+                    "InstrumentType": "HPLC", "Manufacturer": "Shimadzu",
+                    "Supplier": "Supplier"}]),
+                ("AnalysisService", [{
+                    "title": text, "Keyword": keyword,
+                    "Category": u"Química", "Instruments": text}])))
+            self.assertActions(report, "create", "create", "create")
+            service, = [
+                obj for obj in self.service.aq_parent.objectValues()
+                if obj.getKeyword() == keyword]
+            self.assertEqual(text, api.safe_unicode(service.Title()))
+            self.assertEqual([text], [
+                api.safe_unicode(obj.Title())
+                for obj in service.getInstruments()])
+            # and to identify the row
+            report = self.apply(self.make("AnalysisService", {
+                "title": text, "Price": 5}), match_by="title")
+            self.assertActions(report, "update")
+
+    def test_same_text_written_in_another_way(self):
+        # an accented letter as a letter followed by the accent
+        name = unicodedata.normalize("NFD", u"Valoración")
+        self.assertNotEqual(u"Valoración", name)
+        report = self.apply(self.make("AnalysisService", {
+            "title": name, "Category": unicodedata.normalize(
+                "NFD", u"Química"), "Price": 5}), match_by="title")
+        self.assertActions(report, "update")
+        self.assertIn(("Price", u"10", u"5"), report.rows[0].changes)
+
+    def test_characters_that_are_not_text(self):
+        # spreadsheets cannot contain them, but the records might
+        self.service.setCommercialID("a\x0bb\x01c")
+        transaction.commit()
+        resolver = ReferenceResolver(self.portal)
+        report = self.preview(create_template(
+            resolver.get_import_type("AnalysisService"), resolver, True))
+        self.assertActions(report, "unchanged", "unchanged")
+
+    def test_texts_that_do_not_fit_into_a_cell(self):
+        self.service.setDescription(u"Ñ" * 40000)
+        transaction.commit()
+        resolver = ReferenceResolver(self.portal)
+        report = self.apply(create_template(
+            resolver.get_import_type("AnalysisService"), resolver, True))
+        self.assertActions(report, "unchanged", "unchanged")
+        self.assertEqual(
+            40000, len(api.safe_unicode(self.service.Description())))
+
+    def test_restricted_characters_have_a_message(self):
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "title": u"Año", "Keyword": u"AÑO", "Category": u"Química"})),
+            "invalid characters")
+        self.assertError(self.apply(self.make("SampleType", {
+            "title": u"Año", "prefix": u"AÑO", "min_volume": "1 g",
+            "retention_period": "1d"})), "ASCII")
+
+    def test_markup_is_kept_or_refused(self):
+        # SENAITE does not accept closing tags in some of the fields
+        for name, value in (
+                ("title", u"<b>ñ</b>"), ("Unit", u"m<sup>2</sup>")):
+            report = self.apply(self.make(
+                "AnalysisService", {"Keyword": "PH", name: value}))
+            self.assertActions(report, "update")
+            self.assertEqual([(name, value)], [
+                (name, new) for name, old, new in report.rows[0].changes])
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "PH", "description": u"<b>ñ</b>"})), "description: ")
+
+    def test_formulas_without_a_value(self):
+        workbook = Workbook()
+        worksheet = workbook.active
+        worksheet.title = "AnalysisService"
+        for row in (["Keyword", "Price", "Unit"], [], [],
+                    ["VAL", 5, '=CONCATENATE("m","g")']):
+            worksheet.append(row)
+        report = self.apply(save_workbook(workbook))
+        self.assertError(report, "Unit: The formula has no value")
+        self.assertEqual("10.00", self.service.getPrice())
+
+    def test_errors_and_report(self):
+        for text in SPECIAL_TEXTS:
+            report = self.preview(self.make(
+                "AnalysisService", {"Keyword": "VAL", "Category": text},
+                {"Keyword": text, "Price": text}))
+            self.assertActions(report, "error", "error")
+            self.assertError(report, text)
+            load_workbook(six.BytesIO(create_report(report)))
+            self.assertTrue(report.digest)
 
 
 class TestBulkImportWorkbook(BulkImportTestCase):
@@ -550,7 +840,8 @@ class TestConverters(SimpleTestCase):
 
 def test_suite():
     suite = unittest.TestSuite()
-    for case in (TestBulkImport, TestBulkImportWorkbook, TestBulkImportViews,
+    for case in (TestBulkImport, TestBulkImportCharacters,
+                 TestBulkImportWorkbook, TestBulkImportViews,
                  TestConverters):
         suite.addTest(unittest.makeSuite(case))
     return suite

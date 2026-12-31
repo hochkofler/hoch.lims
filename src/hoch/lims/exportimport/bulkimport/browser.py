@@ -29,6 +29,7 @@ from Products.Five.browser.pagetemplatefile import ViewPageTemplateFile
 from senaite.core.browser.form.adapters import EditFormAdapterBase
 from senaite.core.decorators import readonly_transaction
 from senaite.core.permissions import ManageBika
+from six.moves.urllib.parse import quote
 from zope.component import getAdapters
 
 # Maximum number of rows displayed on the page. The report that can be
@@ -109,7 +110,8 @@ class BulkImportTemplateView(BrowserView):
         response.setHeader("Content-Type", XLSX_MIMETYPE)
         response.setHeader(
             "Content-Disposition",
-            'attachment; filename="{}.xlsx"'.format(name))
+            "attachment; filename*=UTF-8''{}.xlsx".format(
+                quote(api.to_utf8(name))))
         return data
 
 

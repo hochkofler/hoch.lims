@@ -1471,3 +1471,7 @@ msgstr ""
 #. Default: "'${name}' has no line with the same values (${columns})"
 msgid "bulkimport_error_link_line_not_found"
 msgstr ""
+
+#. Default: "The formula has no value, open the file in a spreadsheet application and save it"
+msgid "bulkimport_error_formula"
+msgstr ""

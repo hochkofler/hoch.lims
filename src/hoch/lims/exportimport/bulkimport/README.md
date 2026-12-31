@@ -20,6 +20,15 @@ the permission `senaite.core: Manage Bika`.
   form. The value of the `uid` column has priority, and allows to change both.
 * References are given by code, title or UID.
 * Fields with several values contain one value per line.
+* Any character can be used in the texts. The exceptions are the ones of
+  SENAITE: the keyword of a service and the prefix of a sample type are limited
+  to some characters, and the description of some types cannot contain closing
+  HTML tags. Characters that look the same are the same when records are
+  searched, no matter how they are encoded, but are stored as they are given.
+* Texts that do not fit into a cell (32767 characters) are left out of the
+  export, so they are not changed.
+* Formulas need a value. Files that were not created by a spreadsheet
+  application must be opened and saved with one before.
 * Dates have the format `YYYY-MM-DD`, durations look like `1d 2h 30m`.
 
 ## Import
@@ -31,6 +40,10 @@ is not the one displayed by the preview.
 
 Modified records are validated, reindexed and added to the audit log in the
 same way as when they are saved with the edit form.
+
+All the values of a row are validated together before they are stored, because
+some of them depend on each other, e.g. the limits of a service. Errors other
+fields of the record had before do not prevent the update. See `validation.py`.
 
 ## Support further types
 
@@ -88,6 +101,10 @@ See `tests/test_bulkimport_tables.py` for more examples.
 Some validators of Archetypes fields read the values from the request. Override
 `get_form` if the widget of the field submits them in its own way, like the one
 of the specification ranges does. They are not validated otherwise.
+
+If the form submits further values together with the columns, register an
+`ITableField` for the field and override `prepare`. The ranges of the
+specifications are an example, because they contain the UID of the service.
 
 ## Links between records
 

@@ -16,19 +16,20 @@ from hoch.lims.exportimport.bulkimport import MODE_UPSERT
 from hoch.lims.exportimport.bulkimport import RECORD_COLUMN
 from hoch.lims.exportimport.bulkimport import UID_COLUMN
 from hoch.lims.exportimport.bulkimport.converters import ReferenceConverter
+from hoch.lims.exportimport.bulkimport.converters import to_key
 from hoch.lims.exportimport.bulkimport.converters import to_text
 from hoch.lims.exportimport.bulkimport.links import LinkResolver
 from hoch.lims.exportimport.bulkimport.links import RowData
 from hoch.lims.exportimport.bulkimport.references import ReferenceResolver
-from hoch.lims.exportimport.bulkimport.utils import encode
 from hoch.lims.exportimport.bulkimport.utils import get_raw_value
 from hoch.lims.exportimport.bulkimport.utils import get_validation_message
+from hoch.lims.exportimport.bulkimport.validation import validate_record
 from Products.Archetypes.event import ObjectEditedEvent
 from senaite.core.i18n import translate as t
 from ZODB.POSException import ConflictError
 from zope.event import notify
+from zope.interface import Invalid
 from zope.lifecycleevent import ObjectModifiedEvent
-from zope.schema.interfaces import ValidationError
 
 ACTION_CREATE = "create"
 ACTION_UPDATE = "update"
@@ -256,6 +257,16 @@ class BaseImporter(object):
         """
         raise NotImplementedError("Must be implemented by subclass")
 
+    def check_record(self, obj, values, report, form=None):
+        """Reports the errors the record would have with the values
+
+        :param obj: record, or the context to validate a new one against
+        :param form: further form data the validators might look for
+        """
+        for name, message in validate_record(
+                obj, self.portal_type, values, form):
+            report.add_error(message, field=name)
+
     def check_required(self, cells, name):
         """Checks that the cell is not empty
 
@@ -384,11 +395,12 @@ class BaseImporter(object):
             yield
         except ConflictError:
             raise
-        except ValueError as exc:
-            report.add_error(get_message(exc))
         except Exception as exc:
-            logger.exception("Bulk import of {} failed in row {}".format(
-                self.sheet.name, report.number))
+            if type(exc) is ValueError:
+                report.add_error(get_message(exc))
+                return
+            logger.exception("Bulk import of %r failed in row %s",
+                             self.sheet.name, report.number)
             report.add_error(u"{}: {}".format(
                 type(exc).__name__, get_message(exc)))
 
@@ -462,7 +474,7 @@ class SheetImporter(BaseImporter):
         for name, values in self.values.items():
             for uids in values.values():
                 uids.discard(uid)
-            text = to_text(get_raw_value(obj, self.fields[name]))
+            text = to_key(get_raw_value(obj, self.fields[name]))
             if text:
                 values.setdefault(text, set()).add(uid)
         self.resolver.update(obj)
@@ -489,7 +501,7 @@ class SheetImporter(BaseImporter):
         :raises ValueError: when the record does not fit to the mode
         """
         uid = to_text(row.values.get(UID_COLUMN))
-        name = to_text(row.values.get(self.match_field))
+        name = to_key(row.values.get(self.match_field))
         if uid:
             uids = set([uid]) & set(self.objects)
             if not uids:
@@ -511,7 +523,13 @@ class SheetImporter(BaseImporter):
 
     def check_value(self, row, name, value, cell):
         self.check_unique(name, cell, None if row.is_new else row.context)
-        self.validate(row.context, self.fields[name], value)
+        if api.is_at_content(row.context):
+            # the validators need all the values of the record
+            return
+        try:
+            self.fields[name].bind(row.context).validate(value)
+        except Invalid as exc:
+            raise ValueError(get_validation_message(exc))
 
     def check_unique(self, name, value, obj=None):
         """Checks that no other record has the same value
@@ -520,7 +538,7 @@ class SheetImporter(BaseImporter):
         """
         if name not in self.import_type.unique_fields:
             return
-        uids = set(self.values[name].get(to_text(value), ()))
+        uids = set(self.values[name].get(to_key(value), ()))
         if obj is not None:
             uids.discard(api.get_uid(obj))
         if uids:
@@ -528,23 +546,6 @@ class SheetImporter(BaseImporter):
                 u"bulkimport_error_not_unique",
                 default=u"'${value}' is used by another record",
                 mapping={"value": to_text(value)})))
-
-    def validate(self, context, field, value):
-        """Validates the value with the validators of the field
-
-        :raises ValueError: when the value is not valid
-        """
-        if api.is_at_content(context):
-            # validators expect encoded strings, like the ones from the form
-            error = field.validate(
-                encode(value), context, errors={}, REQUEST=api.get_request())
-            if error:
-                raise ValueError(t(error))
-            return
-        try:
-            field.bind(context).validate(value)
-        except ValidationError as exc:
-            raise ValueError(get_validation_message(exc))
 
     def create(self, row, report):
         """Creates the record
@@ -557,6 +558,8 @@ class SheetImporter(BaseImporter):
             return
         values = self.get_values(
             RowData(self.blank, row.values, self.converters), report)
+        if not report.errors:
+            self.check_record(self.blank, values, report)
         if report.errors:
             return
         obj = api.create(self.import_type.get_container(),
@@ -573,6 +576,8 @@ class SheetImporter(BaseImporter):
         if not report.name:
             report.name = to_text(data.get_cell(self.match_field))
         values = self.get_values(data, report)
+        if values and not report.errors:
+            self.check_record(obj, values, report)
         if report.errors or not values:
             return
         report.action = ACTION_UPDATE
@@ -697,11 +702,11 @@ class TableImporter(BaseImporter):
         names = self.table.key_columns
         for name in names:
             self.check_required(row.values, name)
-        cells = [to_text(row.values[name]) for name in names]
+        cells = [to_key(row.values[name]) for name in names]
         keys = []
         for line in changes.table:
             data = self.get_row(changes.obj, line)
-            keys.append([to_text(data.get_cell(name)) for name in names])
+            keys.append([to_key(data.get_cell(name)) for name in names])
         if cells not in keys:
             # the cells might contain another name for the same value
             data = RowData(changes.obj, row.values, self.converters)
@@ -718,11 +723,14 @@ class TableImporter(BaseImporter):
         """Stores the table in the record
         """
         obj = changes.obj
-        self.table_field.validate(
-            obj, changes.table, self.table.get_form(obj, changes.table))
-        # setters might modify the lines
-        lines = map(dict, changes.table)
-        api.edit(obj, **{self.table.field_name: lines})
+        field_name = self.table.field_name
+        lines = self.table_field.prepare(obj, changes.table)
+        self.table_field.validate(obj, lines)
+        self.check_record(obj, {field_name: lines}, report,
+                          form=self.table.get_form(obj, lines))
+        if report.errors:
+            return
+        api.edit(obj, **{field_name: lines})
         self.check_table(changes)
         self.check_object(obj, report, fields=())
         self.notify_modified(obj)
@@ -758,4 +766,7 @@ class TableChanges(object):
 def get_message(exc):
     """Returns the message of the exception
     """
+    if isinstance(exc, UnicodeError):
+        # the first arguments are not a message
+        return api.safe_unicode(exc.reason)
     return u" ".join(map(api.safe_unicode, map(to_text, exc.args)))

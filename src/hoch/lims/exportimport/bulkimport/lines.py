@@ -49,7 +49,7 @@ class TableLines(object):
         """Returns the texts of the stored value of the column
         """
         if name not in self.columns:
-            raise KeyError("{} has no column '{}'".format(
+            raise KeyError(u"{} has no column '{}'".format(
                 self.table.field_name, name))
         return to_texts(line.get(name))
 

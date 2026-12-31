@@ -87,8 +87,15 @@ class ITableField(Interface):
         :raises ValueError: when the value is not valid
         """
 
-    def validate(obj, lines, form):
-        """Validates the whole table
+    def prepare(obj, lines):
+        """Returns the lines to store, which are copies of the given ones
+
+        Contains the values the form submits together with the columns.
+        """
+
+    def validate(obj, lines):
+        """Validates the whole table. The rules of the record are validated
+        afterwards
 
         :raises ValueError: when the table is not valid
         """

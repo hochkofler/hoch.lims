@@ -3,10 +3,12 @@
 from collections import OrderedDict
 
 from bika.lims import api
+from bika.lims.browser.fields import ResultsRangesField
 from hoch.lims.exportimport.bulkimport.converters import BooleanConverter
 from hoch.lims.exportimport.bulkimport.converters import FieldConverter
 from hoch.lims.exportimport.bulkimport.converters import find_option
 from hoch.lims.exportimport.bulkimport.converters import to_text
+from hoch.lims.exportimport.bulkimport.converters import to_texts
 from hoch.lims.exportimport.bulkimport.converters import TRUE_VALUES
 from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportTable
 from hoch.lims.exportimport.bulkimport.interfaces import IFieldConverter
@@ -15,20 +17,17 @@ from hoch.lims.exportimport.bulkimport.interfaces import ITableField
 from hoch.lims.exportimport.bulkimport.links import get_converters
 from hoch.lims.exportimport.bulkimport.types import create_blank
 from hoch.lims.exportimport.bulkimport.types import get_type_info
-from hoch.lims.exportimport.bulkimport.utils import encode
 from hoch.lims.exportimport.bulkimport.utils import get_validation_message
-from hoch.lims.exportimport.bulkimport.utils import submitted_form
 from senaite.core.browser.fields.records import RecordsField
-from senaite.core.i18n import translate as t
 from senaite.core.schema.interfaces import IDataGridField
 from zope.component import adapter
 from zope.component import getMultiAdapter
 from zope.component import queryMultiAdapter
 from zope.interface import implementer
+from zope.interface import Invalid
 from zope.schema import getFieldsInOrder
 from zope.schema.interfaces import IBool
 from zope.schema.interfaces import IText
-from zope.schema.interfaces import ValidationError
 
 # Types of Archetypes subfields without a representation in a single cell
 UNSUPPORTED_SUBFIELD_TYPES = ("datetime", "lines")
@@ -150,14 +149,17 @@ class DXTableField(object):
     def validate_cell(self, obj, name, value):
         try:
             self.columns[name].bind(obj).validate(value)
-        except ValidationError as exc:
+        except Invalid as exc:
             raise ValueError(get_validation_message(exc))
 
-    def validate(self, obj, lines, form):
+    def prepare(self, obj, lines):
+        return map(dict, lines)
+
+    def validate(self, obj, lines):
         lines = [self.normalize(line) for line in lines]
         try:
             self.field.bind(obj).validate(lines)
-        except ValidationError as exc:
+        except Invalid as exc:
             raise ValueError(get_validation_message(exc))
 
     def normalize(self, line):
@@ -215,16 +217,38 @@ class ATTableField(object):
         # like the form does with the empty inputs
         return dict((name, "") for name in self.get_columns())
 
+    def prepare(self, obj, lines):
+        return map(dict, lines)
+
     def validate_cell(self, obj, name, value):
         # the validators need the whole table
         pass
 
-    def validate(self, obj, lines, form):
-        with submitted_form(encode(form)) as request:
-            error = self.field.validate(
-                encode(lines), obj, errors={}, REQUEST=request)
-        if error:
-            raise ValueError(t(error))
+    def validate(self, obj, lines):
+        # the validators need the whole record
+        pass
+
+
+@adapter(ResultsRangesField, IReferenceResolver)
+class ATResultsRangesTableField(ATTableField):
+    """Table with the ranges of a specification
+
+    Like the form does, the lines contain the UID of the service. The core
+    searches it by the keyword otherwise, which fails if there are characters
+    other than ASCII.
+    """
+
+    def prepare(self, obj, lines):
+        lines = super(ATResultsRangesTableField, self).prepare(obj, lines)
+        for line in lines:
+            if api.is_uid(line.get("uid")) and line["uid"] != "0":
+                continue
+            uids = self.resolver.find_by_conditions(
+                ("AnalysisService", ),
+                [("Keyword", to_texts(line.get("keyword")))])
+            if len(uids) == 1:
+                line["uid"] = uids.pop()
+        return lines
 
 
 class ATSubfieldBooleanConverter(BooleanConverter):
