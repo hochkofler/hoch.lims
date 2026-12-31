@@ -1156,3 +1156,275 @@ msgstr "Variable de peso con agua no definida"
 #: hoch/lims/calc.py:344
 msgid "weight variable not defined"
 msgstr "Variable de ponderación no definida"
+
+#. Default: "Action"
+msgid "bulkimport_action"
+msgstr "Acción"
+
+#. Default: "Import these changes"
+msgid "bulkimport_button_apply"
+msgstr "Importar estos cambios"
+
+#. Default: "Download"
+msgid "bulkimport_button_download"
+msgstr "Descargar"
+
+#. Default: "Preview"
+msgid "bulkimport_button_preview"
+msgstr "Vista previa"
+
+#. Default: "Download report"
+msgid "bulkimport_button_report"
+msgstr "Descargar informe"
+
+#. Default: "Changes"
+msgid "bulkimport_changes"
+msgstr "Cambios"
+
+#. Default: "Add"
+msgid "bulkimport_count_create"
+msgstr "Añadir"
+
+#. Default: "Errors"
+msgid "bulkimport_count_error"
+msgstr "Errores"
+
+#. Default: "Unchanged"
+msgid "bulkimport_count_unchanged"
+msgstr "Sin cambios"
+
+#. Default: "Update"
+msgid "bulkimport_count_update"
+msgstr "Actualizar"
+
+#. Default: "Create or update many records at once from a spreadsheet"
+msgid "bulkimport_description"
+msgstr "Crear o actualizar muchos registros a la vez desde una hoja de cálculo"
+
+#. Default: "'${value}' is neither TRUE nor FALSE"
+msgid "bulkimport_error_boolean"
+msgstr "'${value}' no es TRUE ni FALSE"
+
+#. Default: "The column '${name}' is duplicated"
+msgid "bulkimport_error_column_duplicated"
+msgstr "La columna '${name}' está duplicada"
+
+#. Default: "The column '${name}' is missing"
+msgid "bulkimport_error_column_missing"
+msgstr "Falta la columna '${name}'"
+
+#. Default: "The column '${name}' is not supported"
+msgid "bulkimport_error_column_unknown"
+msgstr "La columna '${name}' no está soportada"
+
+#. Default: "There are values in a column without name"
+msgid "bulkimport_error_column_unnamed"
+msgstr "Hay valores en una columna sin nombre"
+
+#. Default: "'${value}' is not a date with the format YYYY-MM-DD"
+msgid "bulkimport_error_date"
+msgstr "'${value}' no es una fecha con el formato AAAA-MM-DD"
+
+#. Default: "'${value}' has more than ${precision} decimals"
+msgid "bulkimport_error_decimals"
+msgstr "'${value}' tiene más de ${precision} decimales"
+
+#. Default: "'${value}' is not a duration like '1d 2h 30m'"
+msgid "bulkimport_error_duration"
+msgstr "'${value}' no es una duración como '1d 2h 30m'"
+
+#. Default: "The record exists already"
+msgid "bulkimport_error_exists"
+msgstr "El registro ya existe"
+
+#. Default: "'${value}' is not a whole number"
+msgid "bulkimport_error_integer"
+msgstr "'${value}' no es un número entero"
+
+#. Default: "There is more than one record with this value, use the UID instead"
+msgid "bulkimport_error_name_ambiguous"
+msgstr "Hay más de un registro con este valor, use el UID"
+
+#. Default: "The value of '${name}' is missing"
+msgid "bulkimport_error_name_missing"
+msgstr "Falta el valor de '${name}'"
+
+#. Default: "You are not allowed to create this record"
+msgid "bulkimport_error_not_allowed"
+msgstr "No tiene permiso para crear este registro"
+
+#. Default: "The record does not exist"
+msgid "bulkimport_error_not_found"
+msgstr "El registro no existe"
+
+#. Default: "The value '${value}' is not accepted"
+msgid "bulkimport_error_not_stored"
+msgstr "El valor '${value}' no fue aceptado"
+
+#. Default: "'${value}' is used by another record"
+msgid "bulkimport_error_not_unique"
+msgstr "'${value}' ya lo usa otro registro"
+
+#. Default: "'${value}' is not a number"
+msgid "bulkimport_error_number"
+msgstr "'${value}' no es un número"
+
+#. Default: "'${value}' is not one of the available options"
+msgid "bulkimport_error_option"
+msgstr "'${value}' no es una de las opciones disponibles"
+
+#. Default: "'${name}' matches more than one record, use the UID instead"
+msgid "bulkimport_error_reference_ambiguous"
+msgstr "'${name}' coincide con más de un registro, use el UID"
+
+#. Default: "'${name}' does not exist (${types})"
+msgid "bulkimport_error_reference_not_found"
+msgstr "'${name}' no existe (${types})"
+
+#. Default: "The record is already in a previous row"
+msgid "bulkimport_error_row_duplicated"
+msgstr "El registro ya está en una fila anterior"
+
+#. Default: "There is no record with this UID"
+msgid "bulkimport_error_uid_not_found"
+msgstr "No hay ningún registro con este UID"
+
+#. Default: "Errors"
+msgid "bulkimport_errors"
+msgstr "Errores"
+
+#. Default: "Field"
+msgid "bulkimport_field"
+msgstr "Campo"
+
+#. Default: "Nothing will be imported until all the errors are fixed."
+msgid "bulkimport_has_errors"
+msgstr "No se importará nada hasta corregir todos los errores."
+
+#. Default: "Imported records"
+msgid "bulkimport_heading_applied"
+msgstr "Registros importados"
+
+#. Default: "3. Check the changes"
+msgid "bulkimport_heading_preview"
+msgstr "3. Revisar los cambios"
+
+#. Default: "1. Get the spreadsheet"
+msgid "bulkimport_heading_template"
+msgstr "1. Obtener la hoja de cálculo"
+
+#. Default: "2. Upload the changes"
+msgid "bulkimport_heading_upload"
+msgstr "2. Subir los cambios"
+
+#. Default: "Empty cells and missing columns do not change the record."
+msgid "bulkimport_help_empty"
+msgstr "Las celdas vacías y las columnas que faltan no cambian el registro."
+
+#. Default: "Write one value per line in cells with several values."
+msgid "bulkimport_help_lines"
+msgstr "Escriba un valor por línea en las celdas con varios valores."
+
+#. Default: "The first three rows are the header. Do not change the first one and start the records in the fourth row."
+msgid "bulkimport_help_rows"
+msgstr "Las tres primeras filas son el encabezado. No cambie la primera y empiece los registros en la cuarta fila."
+
+#. Default: "The UID always identifies the record. Keep it to change the code or the title."
+msgid "bulkimport_help_uid"
+msgstr "El UID siempre identifica el registro. Consérvelo para cambiar el código o el título."
+
+#. Default: "Required"
+msgid "bulkimport_hint_required"
+msgstr "Obligatorio"
+
+#. Default: "Only for existing records, do not change"
+msgid "bulkimport_hint_uid"
+msgstr "Solo para registros existentes, no cambiar"
+
+#. Default: "These sheets are not supported and were ignored:"
+msgid "bulkimport_ignored"
+msgstr "Estas hojas no están soportadas y se ignoraron:"
+
+#. Default: "File (.xlsx)"
+msgid "bulkimport_label_file"
+msgstr "Archivo (.xlsx)"
+
+#. Default: "Identify records by"
+msgid "bulkimport_label_match"
+msgstr "Identificar registros por"
+
+#. Default: "Operation"
+msgid "bulkimport_label_mode"
+msgstr "Operación"
+
+#. Default: "Create or update many records at once from a spreadsheet"
+msgid "bulkimport_link"
+msgstr "Crear o actualizar muchos registros a la vez desde una hoja de cálculo"
+
+#. Default: "Code"
+msgid "bulkimport_match_code"
+msgstr "Código"
+
+#. Default: "Title"
+msgid "bulkimport_match_title"
+msgstr "Título"
+
+#. Default: "The records have been imported"
+msgid "bulkimport_message_applied"
+msgstr "Los registros fueron importados"
+
+#. Default: "Please select a file"
+msgid "bulkimport_message_no_file"
+msgstr "Seleccione un archivo"
+
+#. Default: "The file is not a valid XLSX file"
+msgid "bulkimport_message_not_readable"
+msgstr "El archivo no es un XLSX válido"
+
+#. Default: "Nothing was imported, because the file or the records changed since the preview. Please check the changes again."
+msgid "bulkimport_message_outdated"
+msgstr "No se importó nada, porque el archivo o los registros cambiaron desde la vista previa. Revise los cambios de nuevo."
+
+#. Default: "Add"
+msgid "bulkimport_mode_create"
+msgstr "Añadir"
+
+#. Default: "Update"
+msgid "bulkimport_mode_update"
+msgstr "Actualizar"
+
+#. Default: "Add or update"
+msgid "bulkimport_mode_upsert"
+msgstr "Añadir o actualizar"
+
+#. Default: "New value"
+msgid "bulkimport_new_value"
+msgstr "Valor nuevo"
+
+#. Default: "Current value"
+msgid "bulkimport_old_value"
+msgstr "Valor actual"
+
+#. Default: "Record"
+msgid "bulkimport_record"
+msgstr "Registro"
+
+#. Default: "Row"
+msgid "bulkimport_row"
+msgstr "Fila"
+
+#. Default: "Sheet"
+msgid "bulkimport_sheet"
+msgstr "Hoja"
+
+#. Default: "Bulk import"
+msgid "bulkimport_title"
+msgstr "Importación masiva"
+
+#. Default: "Only the first rows are displayed. The report contains all of them."
+msgid "bulkimport_truncated"
+msgstr "Solo se muestran las primeras filas. El informe las contiene todas."
+
+#. Default: "With the existing records"
+msgid "bulkimport_with_data"
+msgstr "Con los registros existentes"

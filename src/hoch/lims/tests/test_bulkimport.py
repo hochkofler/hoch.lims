@@ -1,0 +1,545 @@
+# -*- coding: utf-8 -*-
+
+import json
+import re
+from collections import OrderedDict
+from datetime import datetime
+from datetime import timedelta
+
+import six
+import transaction
+import unittest2 as unittest
+from bika.lims import api
+from bika.lims.api.security import check_permission
+from hoch.lims.exportimport.bulkimport import converters
+from hoch.lims.exportimport.bulkimport.importer import BulkImporter
+from hoch.lims.exportimport.bulkimport.interfaces import IBulkImportType
+from hoch.lims.exportimport.bulkimport.references import ReferenceResolver
+from hoch.lims.exportimport.bulkimport.workbook import create_report
+from hoch.lims.exportimport.bulkimport.workbook import create_template
+from hoch.lims.exportimport.bulkimport.workbook import read_workbook
+from hoch.lims.exportimport.bulkimport.workbook import save_workbook
+from hoch.lims.tests.base import SIMPLE_FIXTURE
+from hoch.lims.tests.base import SimpleTestCase
+from openpyxl import load_workbook
+from openpyxl import Workbook
+from plone.app.testing import FunctionalTesting
+from plone.app.testing import PloneSandboxLayer
+from plone.app.testing import setRoles
+from plone.app.testing import TEST_USER_ID
+from senaite.core.api.snapshot import get_snapshot_count
+from senaite.core.interfaces import IAjaxEditForm
+from zope.component import getAdapter
+from zope.component import getMultiAdapter
+
+
+class BulkImportLayer(PloneSandboxLayer):
+    """Layer with one record of each type
+    """
+    defaultBases = (SIMPLE_FIXTURE, )
+
+    def setUpPloneSite(self, portal):
+        setRoles(portal, TEST_USER_ID, ["LabManager", "Manager"])
+        setup = api.get_senaite_setup()
+        bika_setup = api.get_setup()
+        category = api.create(
+            setup.analysiscategories, "AnalysisCategory", title=u"Química")
+        api.create(
+            setup.analysiscategories, "AnalysisCategory",
+            title="Microbiology")
+        api.create(setup.methods, "Method", title="HPLC", MethodID="M-1")
+        services = bika_setup.bika_analysisservices
+        api.create(
+            services, "AnalysisService",
+            title=u"Valoración", Keyword="VAL", Category=category,
+            Price="10.00", LowerDetectionLimit="0.00001",
+            description="=1+1",
+            MaxTimeAllowed={"days": "1", "hours": 2, "minutes": 0})
+        api.create(
+            services, "AnalysisService",
+            title="pH", Keyword="PH", Category=category)
+        api.create(
+            setup.sampletypes, "SampleType",
+            title="Tablet", prefix="TAB", min_volume="10 g",
+            retention_period=timedelta(days=30))
+        api.create(
+            bika_setup.bika_instruments, "Instrument",
+            title="Nexera", AssetNumber="0012",
+            InstrumentType=api.create(
+                setup.instrumenttypes, "InstrumentType", title="HPLC"),
+            Manufacturer=api.create(
+                setup.manufacturers, "Manufacturer", title="Shimadzu"),
+            Supplier=api.create(
+                setup.suppliers, "Supplier", title="Supplier"))
+        authorization = api.create(
+            portal.MarketingAuthorizations, "MarketingAuthorization",
+            registration_number=u"NN-1", trade_name=u"Brand",
+            generic_name=u"Generic", concentrations=u"10 mg",
+            issuing_organization=u"AGEMED", dosage_form=u"tablet",
+            dosage_unit=u"tablet", registered_presentations=u"Box",
+            therapeutic_actions=[u"analgesic", u"antiviral"],
+            sale_condition=u"rx", storage_conditions=u"room_temp",
+            administration_route=u"oral", shelf_life=24,
+            issue_date=datetime(2026, 1, 31),
+            expiration_date=datetime(2031, 1, 31))
+        api.create(
+            portal.PharmaceuticalProducts, "PharmaceuticalProduct",
+            code=u"1001", name=u"Brand 10 mg", presentation=u"Box of 10",
+            primary_presentation=u"blister",
+            dosage_unit_per_primary_presentation=10,
+            secundary_presentation=u"case",
+            dosage_unit_per_secundary_presentation=1,
+            marketingauthorization=authorization)
+        # the preview aborts the transaction
+        transaction.commit()
+
+
+BULK_IMPORT_TESTING = FunctionalTesting(
+    bases=(BulkImportLayer(), ), name="hoch.lims:BulkImportTesting")
+
+
+class BulkImportTestCase(SimpleTestCase):
+    layer = BULK_IMPORT_TESTING
+
+    def setUp(self):
+        super(BulkImportTestCase, self).setUp()
+        self.service = self.get("AnalysisService", "Valoración")
+        self.category = self.get("AnalysisCategory", "Química")
+        self.microbiology = self.get("AnalysisCategory", "Microbiology")
+        self.method = self.get("Method", "HPLC")
+        self.sampletype = self.get("SampleType", "Tablet")
+        self.product = self.get("PharmaceuticalProduct", "1001")
+        transaction.commit()
+
+    def get(self, portal_type, title):
+        for brain in api.search({"portal_type": portal_type}):
+            obj = api.get_object(brain)
+            if api.to_utf8(api.get_title(obj)) == title:
+                return obj
+
+    def make(self, portal_type, *records):
+        """Creates the content of a workbook with a single sheet
+        """
+        return self.make_workbook((portal_type, records))
+
+    def make_workbook(self, *sheets):
+        workbook = Workbook()
+        workbook.remove(workbook.active)
+        for name, records in sheets:
+            worksheet = workbook.create_sheet(name)
+            columns = list(OrderedDict.fromkeys(
+                name for record in records for name in record))
+            worksheet.append(columns)
+            worksheet.append([])
+            worksheet.append([])
+            for index, record in enumerate(records):
+                for column, name in enumerate(columns):
+                    worksheet.cell(row=index + 4, column=column + 1,
+                                   value=record.get(name))
+        return save_workbook(workbook)
+
+    def apply(self, data, **kw):
+        return BulkImporter(self.portal, **kw).apply(read_workbook(data))
+
+    def preview(self, data, **kw):
+        return BulkImporter(self.portal, **kw).preview(read_workbook(data))
+
+    def assertActions(self, report, *actions):
+        errors = [error for row in report.rows for error in row.errors]
+        self.assertEqual(
+            list(actions), [row.action for row in report.rows], errors)
+
+    def assertError(self, report, text):
+        errors = [error for row in report.rows for error in row.errors]
+        self.assertTrue(any(text in error for error in errors), errors)
+        self.assertFalse(report.applied)
+
+
+class TestBulkImport(BulkImportTestCase):
+
+    def test_update_by_code_changes_only_the_given_fields(self):
+        report = self.apply(self.make("AnalysisService", {
+            "Keyword": "VAL", "Price": 12.5, "Category": "Microbiology",
+            "Accredited": True, "ProtocolID": None}), mode="update")
+        self.assertActions(report, "update")
+        self.assertTrue(report.applied)
+        self.assertEqual([
+            ("Accredited", u"False", u"True"),
+            ("Category", u"Química", u"Microbiology"),
+            ("Price", u"10", u"12.5"),
+        ], sorted(report.rows[0].changes))
+        self.assertEqual("12.50", self.service.getPrice())
+        self.assertEqual(self.microbiology, self.service.getCategory())
+        self.assertTrue(self.service.getAccredited())
+        self.assertEqual(
+            u"Valoración", api.safe_unicode(self.service.Title()))
+
+    def test_update_by_title_can_change_the_code(self):
+        report = self.apply(self.make("AnalysisService", {
+            "title": u"Valoración", "Keyword": "VAL_2"}),
+            mode="update", match_by="title")
+        self.assertActions(report, "update")
+        self.assertEqual("VAL_2", self.service.getKeyword())
+        brains = api.search({
+            "portal_type": "AnalysisService", "getKeyword": "VAL_2"})
+        self.assertEqual([self.service.UID()], [b.UID for b in brains])
+
+    def test_update_by_uid_can_change_code_and_title(self):
+        report = self.apply(self.make("AnalysisService", {
+            "uid": self.service.UID(), "Keyword": "NEW", "title": "New"}))
+        self.assertActions(report, "update")
+        self.assertEqual("NEW", self.service.getKeyword())
+        self.assertEqual("New", self.service.Title())
+
+    def test_create(self):
+        report = self.apply(self.make("AnalysisService", {
+            "Keyword": "DIS", "title": u"Disolución",
+            "Category": u"Química", "Methods": "HPLC"}))
+        self.assertActions(report, "create")
+        services = self.service.aq_parent.objectValues()
+        service = [s for s in services if s.getKeyword() == "DIS"][0]
+        self.assertEqual(self.category, service.getCategory())
+        self.assertEqual([self.method], service.getMethods())
+        self.assertTrue(service.getId().startswith("analysisservice-"))
+
+    def test_create_dexterity(self):
+        report = self.apply(self.make("SampleType", {
+            "title": u"Cápsula", "prefix": "CAP", "min_volume": "5 g",
+            "retention_period": "15d"}))
+        self.assertActions(report, "create")
+        brains = api.search({
+            "portal_type": "SampleType", "title": u"Cápsula"})
+        self.assertEqual(1, len(brains))
+        self.assertEqual(timedelta(days=15),
+                         api.get_object(brains[0]).retention_period)
+
+    def test_create_requires_the_mandatory_fields(self):
+        self.assertError(self.apply(self.make(
+            "SampleType", {"title": "X", "prefix": "X"})), "min_volume")
+        self.assertError(self.apply(self.make(
+            "AnalysisService", {"title": "X", "Keyword": "X"})), "Category")
+
+    def test_references_to_records_of_the_same_workbook(self):
+        values = dict(
+            trade_name="New", generic_name="New", concentrations="1 mg",
+            issuing_organization="AGEMED", dosage_form="Tablet",
+            dosage_unit="tablet", registered_presentations="Box",
+            therapeutic_actions="analgesic\nAntifungal", sale_condition="rx",
+            storage_conditions="room_temp", administration_route="oral",
+            shelf_life=36, issue_date=datetime(2026, 5, 1),
+            expiration_date="2031-05-01")
+        report = self.apply(self.make_workbook(
+            ("MarketingAuthorization",
+             [dict(values, registration_number="NN-2")]),
+            ("PharmaceuticalProduct", [
+                {"code": 1001, "marketingauthorization": "NN-2"},
+                {"code": 1002, "name": "New", "presentation": "Box",
+                 "marketingauthorization": "NN-2",
+                 "primary_presentation": "blister",
+                 "secundary_presentation": "case",
+                 "dosage_unit_per_primary_presentation": 10,
+                 "dosage_unit_per_secundary_presentation": 1}])))
+        self.assertActions(report, "create", "update", "create")
+        authorization = self.product.getMarketingAuthorization()
+        self.assertEqual("NN-2", authorization.getRegistrationNumber())
+        self.assertEqual([u"analgesic", u"antifungal"],
+                         authorization.therapeutic_actions)
+        self.assertEqual("2026-05-01", str(authorization.getIssueDate()))
+
+    def test_preview_keeps_nothing(self):
+        data = self.make(
+            "AnalysisService", {"Keyword": "VAL", "Price": 99},
+            {"Keyword": "NEW", "title": "New", "Category": u"Química"})
+        report = self.preview(data)
+        self.assertActions(report, "update", "create")
+        self.assertFalse(report.applied)
+        self.assertEqual("10.00", self.service.getPrice())
+        self.assertEqual(2, len(self.service.aq_parent.objectValues()))
+        self.assertEqual(2, len(api.search({
+            "portal_type": "AnalysisService"})))
+
+    def test_nothing_is_imported_if_there_are_errors(self):
+        report = self.apply(self.make(
+            "AnalysisService", {"Keyword": "VAL", "Price": 99},
+            {"Keyword": "PH", "Price": "expensive"}))
+        self.assertActions(report, "update", "error")
+        self.assertError(report, "Price: 'expensive' is not a number")
+        self.assertEqual("10.00", self.service.getPrice())
+
+    def test_apply_refuses_an_outdated_preview(self):
+        data = self.make("AnalysisService", {"Keyword": "VAL", "Price": 99})
+        digest = self.preview(data).digest
+        self.service.setPrice("50.00")
+        transaction.commit()
+        importer = BulkImporter(self.portal)
+        report = importer.apply(read_workbook(data), digest=digest)
+        self.assertTrue(report.outdated)
+        self.assertFalse(report.applied)
+        self.assertEqual("50.00", self.service.getPrice())
+        digest = self.preview(data).digest
+        importer = BulkImporter(self.portal)
+        report = importer.apply(read_workbook(data), digest=digest)
+        self.assertTrue(report.applied)
+        self.assertEqual("99.00", self.service.getPrice())
+
+    def test_modes(self):
+        existing = self.make("AnalysisService", {"Keyword": "VAL"})
+        missing = self.make("AnalysisService", {"Keyword": "NOPE"})
+        self.assertError(self.apply(existing, mode="create"), "exists already")
+        self.assertError(self.apply(missing, mode="update"), "does not exist")
+
+    def test_columns_are_checked(self):
+        def check(record, text):
+            data = self.make("AnalysisService", record)
+            self.assertError(self.apply(data), text)
+        check({"Keyword": "VAL", "Prize": 1}, "'Prize' is not supported")
+        check({"Keyword": "VAL", "InterimFields": 1}, "not supported")
+        check({"Price": 1}, "'Keyword' is missing")
+        check({"Keyword": "VAL", None: 1}, "column without name")
+
+        workbook = Workbook()
+        workbook.active.title = "AnalysisService"
+        workbook.active.append(["Keyword", "Price", "Price"])
+        self.assertError(
+            self.apply(save_workbook(workbook)), "'Price' is duplicated")
+
+    def test_unsupported_sheets_are_reported(self):
+        report = self.apply(self.make("Calculation", {"title": "X"}))
+        self.assertEqual(["Calculation"], report.ignored)
+        self.assertEqual([], report.rows)
+
+    def test_records_are_identified_unambiguously(self):
+        self.assertError(self.apply(self.make(
+            "AnalysisService", {"Keyword": "VAL", "Price": 1},
+            {"Keyword": "VAL", "Price": 2})), "in a previous row")
+        self.assertError(self.apply(self.make(
+            "AnalysisService", {"Keyword": None, "Price": 2})), "is missing")
+        self.assertError(self.apply(self.make(
+            "AnalysisService", {"uid": "0" * 32, "Price": 2})), "this UID")
+
+        api.copy_object(self.product, code=u"1002")
+        transaction.commit()
+        report = self.apply(self.make("PharmaceuticalProduct", {
+            "name": "Brand 10 mg", "presentation": "X"}), match_by="title")
+        self.assertError(report, "more than one record")
+
+    def test_unique_values(self):
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "uid": self.service.UID(), "Keyword": "PH"})), "another record")
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "NEW", "title": "pH", "Category": u"Química"})),
+            "another record")
+
+    def test_field_validators(self):
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "uid": self.service.UID(), "Keyword": "not valid"})), "Keyword")
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "title": "X", "Keyword": "not valid", "Category": u"Química"})),
+            "Keyword")
+        self.assertError(self.apply(self.make("SampleType", {
+            "uid": self.sampletype.UID(), "prefix": "T B"})), "prefix")
+        self.assertError(self.apply(self.make("MarketingAuthorization", {
+            "registration_number": "NN-1", "shelf_life": 500})), "shelf_life")
+
+    def test_invalid_references_and_options(self):
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "VAL", "Category": "Nope"})), "'Nope' does not exist")
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "VAL", "PointOfCapture": "moon"})), "'moon' is not one")
+        self.assertError(self.apply(self.make("PharmaceuticalProduct", {
+            "code": "1001", "primary_presentation": "x"})), "'x' is not one")
+
+    def test_spreadsheet_errors_are_not_imported(self):
+        self.assertError(self.apply(self.make("AnalysisService", {
+            "Keyword": "VAL", "description": "#N/A"})), "description: #N/A")
+
+    def test_the_audit_log_is_updated(self):
+        for obj, data in (
+            (self.service, self.make(
+                "AnalysisService", {"Keyword": "VAL", "Price": 1})),
+            (self.sampletype, self.make(
+                "SampleType", {"prefix": "TAB", "hazardous": "yes"})),
+        ):
+            count = get_snapshot_count(obj)
+            self.assertTrue(self.apply(data).applied)
+            self.assertEqual(count + 1, get_snapshot_count(obj))
+            self.apply(data)
+            self.assertEqual(count + 1, get_snapshot_count(obj))
+
+
+class TestBulkImportWorkbook(BulkImportTestCase):
+
+    def get_template(self, portal_type, with_data=True):
+        import_type = getAdapter(
+            self.portal, IBulkImportType, name=portal_type)
+        resolver = ReferenceResolver(self.portal)
+        return create_template(import_type, resolver, with_data)
+
+    def test_exported_records_have_no_changes(self):
+        for portal_type, count in (
+            ("AnalysisService", 2),
+            ("Instrument", 1),
+            ("MarketingAuthorization", 1),
+            ("PharmaceuticalProduct", 1),
+            ("SampleType", 1),
+        ):
+            report = self.preview(self.get_template(portal_type))
+            self.assertActions(report, *["unchanged"] * count)
+
+    def test_template_layout(self):
+        data = self.get_template("AnalysisService", with_data=False)
+        worksheet = load_workbook(six.BytesIO(data))["AnalysisService"]
+        columns = [cell.value for cell in worksheet[1]]
+        self.assertEqual(3, worksheet.max_row)
+        self.assertEqual("uid", columns[0])
+        for name in ("title", "description", "Keyword", "Category", "Price"):
+            self.assertIn(name, columns)
+        for name in ("id", "InterimFields", "creation_date", "effectiveDate"):
+            self.assertNotIn(name, columns)
+
+    def test_texts_and_codes_are_exported_as_text(self):
+        data = self.get_template("AnalysisService")
+        worksheet = load_workbook(six.BytesIO(data))["AnalysisService"]
+        cells = [cell for cell in worksheet[4] if cell.value == "=1+1"]
+        self.assertEqual(["s"], [cell.data_type for cell in cells])
+
+        data = self.get_template("Instrument")
+        worksheet = load_workbook(six.BytesIO(data))["Instrument"]
+        self.assertIn("0012", [cell.value for cell in worksheet[4]])
+
+    def test_report(self):
+        report = self.preview(self.make("AnalysisService", {
+            "Keyword": "VAL", "Price": 1}))
+        worksheet = load_workbook(six.BytesIO(create_report(report))).active
+        self.assertEqual(
+            ["AnalysisService", 4, "VAL", "update", "Price", "10", "1",
+             None], [cell.value or None for cell in worksheet[2]])
+
+
+class TestBulkImportViews(BulkImportTestCase):
+
+    def submit(self, browser, data, **fields):
+        """Submits the form like the browser does with JavaScript
+        """
+        browser.open(self.portal_url + "/bulk_import")
+        # the script gets the URL from the body tag
+        view_url = re.search('data-view-url="([^"]+)"', browser.contents)
+        view_url = view_url.group(1)
+        form = browser.getForm(name="bulkimport")
+        token = form.getControl(name="_authenticator").value
+        fields.update({
+            "_authenticator": token, "form_adapter_name": "bulk_import_form"})
+        boundary = "----bulkimport"
+        body = "".join(
+            '--{}\r\nContent-Disposition: form-data; name="{}"\r\n\r\n{}\r\n'
+            .format(boundary, name, value) for name, value in fields.items())
+        body += (
+            '--{}\r\nContent-Disposition: form-data; name="file"; '
+            'filename="data.xlsx"\r\n'
+            'Content-Type: application/octet-stream\r\n\r\n'
+        ).format(boundary) + data + "\r\n--{}--\r\n".format(boundary)
+        browser.post(view_url + "/ajax_form/submit", body,
+                     "multipart/form-data; boundary=" + boundary)
+        return json.loads(browser.contents)
+
+    def test_preview_and_apply(self):
+        browser = self.getBrowser()
+        data = self.make("AnalysisService", {"Keyword": "VAL", "Price": 77})
+        fields = {"mode": "update", "match_by": "code"}
+
+        response = self.submit(browser, data, bulkimport_preview="1", **fields)
+        html = response["html"][0]["html"]
+        self.assertIn("<ins>77</ins>", html)
+        transaction.begin()
+        self.assertEqual("10.00", self.service.getPrice())
+
+        digest = html.split('name="bulkimport_digest"')[1]
+        digest = digest.split('value="')[1].split('"')[0]
+        response = self.submit(
+            browser, data, bulkimport_apply="1", bulkimport_digest=digest,
+            **fields)
+        html = response["html"][0]["html"]
+        self.assertIn("alert-success", html)
+        self.assertNotIn("bulkimport_apply", html)
+        transaction.begin()
+        self.assertEqual("77.00", self.service.getPrice())
+
+    def test_apply_needs_a_preview(self):
+        data = self.make("AnalysisService", {"Keyword": "VAL", "Price": 77})
+        response = self.submit(
+            self.getBrowser(), data, bulkimport_apply="1", mode="update",
+            match_by="code")
+        self.assertIn("alert-warning", response["html"][0]["html"])
+        transaction.begin()
+        self.assertEqual("10.00", self.service.getPrice())
+
+    def test_file_that_is_not_a_workbook(self):
+        response = self.submit(
+            self.getBrowser(), "no workbook", mode="update", match_by="code")
+        self.assertIn("alert-danger", response["html"][0]["html"])
+
+    def test_download_and_link(self):
+        browser = self.getBrowser()
+        browser.open(self.portal_url + "/import")
+        self.assertIn("/bulk_import", browser.contents)
+        browser.open(self.portal_url + "/bulk_import_template"
+                     "?portal_type=SampleType&with_data=1")
+        self.assertIn(
+            "SampleType.xlsx", browser.headers["Content-Disposition"])
+        sheets = read_workbook(browser.contents)
+        self.assertEqual("TAB", sheets[0].rows[0].values["prefix"])
+
+    def test_only_lab_managers_have_access(self):
+        browser = self.getBrowser()
+        setRoles(self.portal, TEST_USER_ID, ["Analyst"])
+        transaction.commit()
+        adapter = getMultiAdapter(
+            (self.portal, self.request), IAjaxEditForm,
+            name="bulk_import_form")
+        self.assertFalse(check_permission(adapter.permission, self.portal))
+        for name in ("bulk_import", "bulk_import_template"):
+            with self.assertRaises(Exception) as context:
+                browser.open("{}/{}".format(self.portal_url, name))
+            self.assertIn("Unauthorized", type(context.exception).__name__)
+
+
+class TestConverters(SimpleTestCase):
+
+    def test_to_text(self):
+        for value, text in (
+            (None, u""), (1001.0, u"1001"), (0.00001, u"0.00001"),
+            (12.5, u"12.5"), (100.0, u"100"), (7, u"7"), (True, u"True"),
+            (" a\r\nb ", u"a\nb"), (u"ñ".encode("utf-8"), u"ñ"),
+        ):
+            self.assertEqual(text, converters.to_text(value))
+
+    def test_numbers(self):
+        self.assertEqual(3, converters.to_integer(3.0))
+        for value in (3.5, "x", "nan", "inf"):
+            self.assertRaises(ValueError, converters.to_integer, value)
+
+    def test_durations(self):
+        for text, seconds in (
+            ("1d 2h 30m", 95400), ("90m", 5400), ("0d", 0), ("5s", 5),
+        ):
+            self.assertEqual(seconds, converters.to_seconds(text))
+        self.assertEqual(u"1h 30m", converters.format_seconds(5400))
+        self.assertEqual(u"0d", converters.format_seconds(0))
+        for text in ("", "5", "1w", "2h 1d"):
+            self.assertRaises(ValueError, converters.to_seconds, text)
+
+    def test_dates(self):
+        day = datetime(2026, 1, 31)
+        for value in (day, day.date(), "2026-01-31", "2026-01-31 00:00"):
+            self.assertEqual(day, converters.to_datetime(value))
+        self.assertEqual(u"2026-01-31", converters.format_datetime(day))
+        for value in ("31/01/2026", "2026-02-31", 5):
+            self.assertRaises(ValueError, converters.to_datetime, value)
+
+
+def test_suite():
+    suite = unittest.TestSuite()
+    for case in (TestBulkImport, TestBulkImportWorkbook, TestBulkImportViews,
+                 TestConverters):
+        suite.addTest(unittest.makeSuite(case))
+    return suite

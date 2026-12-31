@@ -1,0 +1,106 @@
+<div i18n:domain="hoch.lims"
+     tal:define="report options/report|nothing;
+                 error options/error|nothing;">
+
+  <div class="alert alert-danger" tal:condition="error" tal:content="error"/>
+
+  <tal:report condition="report"
+              define="rows python:[row for row in report.rows if row.action != 'unchanged'] if report else [];">
+
+  <div class="alert alert-success" tal:condition="report/applied"
+       i18n:translate="bulkimport_message_applied">
+    The records have been imported
+  </div>
+
+  <div class="alert alert-warning" tal:condition="report/outdated"
+       i18n:translate="bulkimport_message_outdated">
+    Nothing was imported, because the file or the records changed since the
+    preview. Please check the changes again.
+  </div>
+
+  <h2 tal:condition="not:report/applied"
+      i18n:translate="bulkimport_heading_preview">3. Check the changes</h2>
+  <h2 tal:condition="report/applied"
+      i18n:translate="bulkimport_heading_applied">Imported records</h2>
+
+  <p>
+    <span class="badge badge-success">
+      <span i18n:translate="bulkimport_count_create">Add</span>:
+      <tal:count content="python:report.count('create')"/>
+    </span>
+    <span class="badge badge-primary">
+      <span i18n:translate="bulkimport_count_update">Update</span>:
+      <tal:count content="python:report.count('update')"/>
+    </span>
+    <span class="badge badge-secondary">
+      <span i18n:translate="bulkimport_count_unchanged">Unchanged</span>:
+      <tal:count content="python:report.count('unchanged')"/>
+    </span>
+    <span class="badge badge-danger">
+      <span i18n:translate="bulkimport_count_error">Errors</span>:
+      <tal:count content="python:report.count('error')"/>
+    </span>
+  </p>
+
+  <div class="alert alert-warning" tal:condition="report/ignored">
+    <span i18n:translate="bulkimport_ignored">These sheets are not supported and were ignored:</span>
+    <span tal:content="python:u', '.join(report.ignored)"/>
+  </div>
+
+  <div class="alert alert-danger" tal:condition="report/has_errors"
+       i18n:translate="bulkimport_has_errors">
+    Nothing will be imported until all the errors are fixed.
+  </div>
+
+  <tal:apply condition="python:report.has_changes and not (report.applied or report.has_errors)">
+    <input type="hidden" name="bulkimport_digest"
+           tal:attributes="value report/digest"/>
+    <button type="submit"
+            class="btn btn-sm btn-success"
+            name="bulkimport_apply"
+            value="1"
+            i18n:translate="bulkimport_button_apply">Import these changes</button>
+  </tal:apply>
+  <a class="btn btn-sm btn-outline-secondary"
+     download="bulk-import-report.xlsx"
+     tal:condition="report/rows"
+     tal:attributes="href python:view.get_report_url(report)"
+     i18n:translate="bulkimport_button_report">Download report</a>
+
+  <p class="text-muted mt-3"
+     tal:condition="python:len(rows) > view.max_rows">
+    <span i18n:translate="bulkimport_truncated">Only the first rows are displayed. The report contains all of them.</span>
+  </p>
+
+  <table class="table table-sm table-bordered mt-3" tal:condition="rows">
+    <thead>
+      <tr>
+        <th i18n:translate="bulkimport_sheet">Sheet</th>
+        <th i18n:translate="bulkimport_row">Row</th>
+        <th i18n:translate="bulkimport_record">Record</th>
+        <th i18n:translate="bulkimport_changes">Changes</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr tal:repeat="row python:rows[:view.max_rows]"
+          tal:attributes="class python:{'create': 'table-success', 'error': 'table-danger'}.get(row.action)">
+        <td tal:content="row/sheet"/>
+        <td tal:content="row/number"/>
+        <td tal:content="row/name"/>
+        <td>
+          <div class="text-danger"
+               tal:repeat="error row/errors"
+               tal:content="error"/>
+          <div tal:repeat="change row/changes">
+            <strong tal:content="python:change[0]"/>:
+            <tal:old condition="python:change[1]">
+              <del tal:content="python:change[1]"/> &rarr;
+            </tal:old>
+            <ins tal:content="python:change[2]"/>
+          </div>
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  </tal:report>
+</div>
